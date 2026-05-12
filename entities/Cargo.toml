@@ -1,0 +1,8 @@
+[package]
+name = "entities"
+version = "0.1.0"
+edition = "2021"
+description = "Dictionary-based named entity recognition (NER)"
+license = "Apache-2.0"
+
+[dependencies]

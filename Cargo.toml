@@ -1,0 +1,14 @@
+[workspace]
+members = [
+    "stringutils",
+    "texttoken",
+    "fasttag",
+    "entities",
+    "categorize",
+    "mazesearch",
+    "genetic",
+    "neural",
+    "sparqlclient",
+    "ollamaclient",
+]
+resolver = "2"
