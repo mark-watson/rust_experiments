@@ -52,6 +52,18 @@ let response = client.completions("What is Rust?").unwrap();
 println!("{response}");
 ```
 
+Run the full example (requires a running Ollama server):
+
+```bash
+cargo run --example example
+```
+
+Set a custom model:
+
+```bash
+OLLAMA_MODEL=llama3.2 cargo run --example example
+```
+
 ## Source
 
 Ported from [loving-common-lisp/src/ollama](https://github.com/mark-watson/loving-common-lisp).
