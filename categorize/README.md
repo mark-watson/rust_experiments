@@ -40,6 +40,26 @@ Text categorization and extractive summarization, ported from Common Lisp `categ
 cargo test -p categorize
 ```
 
+## Example
+
+```rust
+use categorize::{categorize, default_categories};
+
+let text = "The stock market crashed and the economy is in recession";
+let words: Vec<String> = text.split_whitespace().map(String::from).collect();
+let cats = default_categories();
+let scores = categorize(&words, &cats);
+for s in &scores {
+    println!("{}: {:.0}", s.name, s.score);
+}
+```
+
+Run the full example:
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [loving-common-lisp/src/categorize_summarize](https://github.com/mark-watson/loving-common-lisp).

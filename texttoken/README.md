@@ -44,6 +44,12 @@ let tokens = TokenizerBuilder::new()
     .tokenize("one|two three");
 ```
 
+Run the full example:
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [loving-common-lisp/src/myutils](https://github.com/mark-watson/loving-common-lisp).

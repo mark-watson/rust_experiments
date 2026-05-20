@@ -54,6 +54,12 @@ for (word, tag) in &pairs {
 }
 ```
 
+Run the full example:
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [loving-common-lisp/src/fasttag](https://github.com/mark-watson/loving-common-lisp).

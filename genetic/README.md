@@ -55,6 +55,12 @@ for _ in 0..100 {
 println!("Best fitness: {}", ga.best_fitness());
 ```
 
+Run the full example:
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [Java-AI-Book/source-code/genetic-algorithms](https://github.com/mark-watson/Java-AI-Book).

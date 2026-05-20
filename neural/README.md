@@ -61,6 +61,12 @@ let result = nn.recall(&[1.0, 0.0]);
 println!("1 XOR 0 = {:.3}", result[0]); // ~1.0
 ```
 
+Run the full example:
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [Java-AI-Book/source-code/neuralnetworks](https://github.com/mark-watson/Java-AI-Book).

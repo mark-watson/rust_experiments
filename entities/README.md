@@ -47,6 +47,12 @@ for country in &result.countries {
 }
 ```
 
+Run the full example:
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [loving-common-lisp/src/entities](https://github.com/mark-watson/loving-common-lisp).

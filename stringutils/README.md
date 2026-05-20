@@ -41,6 +41,12 @@ let name = node_name_from_uri("https://example.com/page");
 assert_eq!(name, "example_com_page");
 ```
 
+Run the full example:
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [loving-common-lisp/src/myutils](https://github.com/mark-watson/loving-common-lisp).

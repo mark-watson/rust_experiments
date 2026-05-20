@@ -50,6 +50,12 @@ for row in &results {
 }
 ```
 
+Run the full example (requires internet access):
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [loving-common-lisp/src/sparql](https://github.com/mark-watson/loving-common-lisp).

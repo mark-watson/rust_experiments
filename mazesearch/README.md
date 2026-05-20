@@ -60,6 +60,12 @@ let path = dfs(&g, 0, 5).unwrap();
 println!("DFS path: {:?}", path);
 ```
 
+Run the full example:
+
+```bash
+cargo run --example example
+```
+
 ## Source
 
 Ported from [Java-AI-Book/source-code/search](https://github.com/mark-watson/Java-AI-Book).
