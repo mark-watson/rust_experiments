@@ -10,5 +10,6 @@ members = [
     "neural",
     "sparqlclient",
     "ollamaclient",
+    "Karpathy_MicroGPT",
 ]
 resolver = "2"

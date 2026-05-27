@@ -1,6 +1,6 @@
 # Rust Learning Projects
 
-A collection of 10 Rust projects ported from my Common Lisp and Java AI/NLP codebases.
+A collection of 11 Rust projects ported from my Common Lisp and Java AI/NLP codebases.
 Each project is a crate within a Cargo workspace, with its own unit tests and documentation.
 
 ## Projects
@@ -34,6 +34,12 @@ Each project is a crate within a Cargo workspace, with its own unit tests and do
 |---|-------|--------|---------------|
 | 9 | [sparqlclient](sparqlclient/) | CL `sparql` | `reqwest`, `serde_json`, custom error types |
 | 10 | [ollamaclient](ollamaclient/) | CL `ollama` | HTTP POST, `std::env`, `Default` trait |
+
+### Deep Learning
+
+| # | Crate | Source | Rust Concepts |
+|---|-------|--------|---------------|
+| 11 | [microgpt](Karpathy_MicroGPT/) | CL `Karpathy_MicroGPT` | `Rc<RefCell<T>>`, scalar autograd, reverse-mode AD, `HashMap` state dict |
 
 ## Quick Start
 

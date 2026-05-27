@@ -1,0 +1,9 @@
+[package]
+name = "microgpt"
+version = "0.1.0"
+edition = "2021"
+description = "Karpathy's microGPT: a minimal dependency-free character-level GPT with scalar autograd"
+license = "Apache-2.0"
+
+[dependencies]
+rand = "0.9"
