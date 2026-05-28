@@ -1,0 +1,12 @@
+[package]
+name = "lightpanda"
+version = "0.1.0"
+edition = "2021"
+description = "Lightpanda headless browser client — fetch JS-rendered web pages"
+license = "Apache-2.0"
+
+[dependencies]
+
+[[bin]]
+name = "lightpanda-cli"
+path = "src/main.rs"

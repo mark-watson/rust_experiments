@@ -11,5 +11,8 @@ members = [
     "sparqlclient",
     "ollamaclient",
     "Karpathy_MicroGPT",
+    "knowledge-base-navigator",
+    "lightpanda",
+    "Probability",
 ]
 resolver = "2"

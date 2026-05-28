@@ -1,0 +1,8 @@
+[package]
+name = "probability"
+version = "0.1.0"
+edition = "2021"
+description = "Probability toolkit: Bayesian inference, correlation, and frequentist tests"
+license = "Apache-2.0"
+
+[dependencies]
