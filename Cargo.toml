@@ -14,5 +14,6 @@ members = [
     "knowledge-base-navigator",
     "lightpanda",
     "Probability",
+    "symbolic-math",
 ]
 resolver = "2"
