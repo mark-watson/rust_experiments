@@ -15,5 +15,6 @@ members = [
     "lightpanda",
     "Probability",
     "symbolic-math",
+    "webkit-rust",
 ]
 resolver = "2"
