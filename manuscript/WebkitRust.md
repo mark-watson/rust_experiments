@@ -209,9 +209,103 @@ unsafe extern "C" fn bridge_dispatch(
 ```
 
 
+## Hello World Example
+
+The `examples/hello_world.rs` program demonstrates the minimal setup required to open a native macOS window with WebKit-rendered HTML content. It creates a window, loads an inline HTML page styled with modern CSS (glassmorphism, gradients, animations), and runs the Cocoa event loop — no bridge handlers needed:
+
+```rust
+use webkit_rust::WebKitApp;
+
+fn main() {
+    println!("Starting webkit-rust Hello World example...");
+
+    let mut app = WebKitApp::new("Hello webkit-rust", 600, 400);
+
+    let html = r#"<!DOCTYPE html>
+<html>
+<head>
+<meta charset='utf-8'>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+    background: linear-gradient(135deg, #0f0c29 0%, #302b63 50%, #24243e 100%);
+    color: #e0e0e0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    overflow: hidden;
+  }
+  .card {
+    text-align: center;
+    background: rgba(255,255,255,0.05);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 24px;
+    padding: 48px 64px;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+    animation: fadeIn 0.8s ease-out;
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(20px) scale(0.95); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  h1 {
+    font-size: 2.5em;
+    font-weight: 700;
+    background: linear-gradient(90deg, #a78bfa, #60a5fa, #34d399);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-bottom: 12px;
+  }
+  p {
+    font-size: 1.1em;
+    color: rgba(255,255,255,0.6);
+    line-height: 1.6;
+  }
+  .badge {
+    display: inline-block;
+    margin-top: 20px;
+    padding: 6px 16px;
+    font-size: 0.85em;
+    background: rgba(167,139,250,0.15);
+    border: 1px solid rgba(167,139,250,0.3);
+    border-radius: 999px;
+    color: #a78bfa;
+  }
+</style>
+</head>
+<body>
+  <div class='card'>
+    <h1>Hello, webkit-rust!</h1>
+    <p>A native macOS window powered by Rust<br>
+       and WebKit (WKWebView).</p>
+    <span class='badge'>Rust + Cocoa + WebKit</span>
+  </div>
+</body>
+</html>"#;
+
+    app.load_html(html);
+    app.run();
+
+    println!("App loop terminated successfully.");
+}
+```
+
+To run this example on a macOS system:
+
+```bash
+cargo run --example hello_world -p webkit-rust
+```
+
+This is the simplest possible **webkit-rust** application: create a window, load HTML, and start the native event loop. No JavaScript-to-Rust bridge communication is used — the HTML content is purely presentational.
+
+
 ## Running the Counter Example
 
-The `examples/counter_app.rs` program registers an increment/decrement bridge handler and updates the UI state dynamically:
+The `examples/counter_app.rs` program, covered earlier in the "Bidirectional JSON Bridge" section, registers an increment handler and updates the UI state dynamically through the bridge:
 
 ```rust
 use webkit_rust::WebKitApp;
@@ -221,10 +315,8 @@ use std::sync::{Arc, Mutex};
 fn main() {
     let mut app = WebKitApp::new("Counter Demo", 400, 300);
 
-    // Shared counter state protected by a mutex
     let counter = Arc::new(Mutex::new(0));
 
-    // Register increment command
     let c1 = counter.clone();
     app.register_handler("increment", move |_| {
         let mut num = c1.lock().unwrap();
@@ -245,7 +337,6 @@ fn main() {
   <button onclick="inc()">Increment</button>
   <script>
     async function inc() {
-      // Call our registered Rust handler
       const res = await window.webkit_rust.invoke("increment", {});
       document.getElementById("val").innerText = res.count;
     }
@@ -264,7 +355,88 @@ To run this example on a macOS system:
 cargo run --example counter_app -p webkit-rust
 ```
 
-This compiles the Objective-C helper code, opens a native desktop window, loads the HTML markup, and connects the button clicks to the Rust mutex logic.
+This compiles the Objective-C helper code, opens a native desktop window, loads the HTML markup, and connects the button clicks to the Rust mutex logic through the JSON bridge.
+
+
+## Markdown Viewer Example
+
+The `examples/markdown_viewer.rs` program demonstrates a more realistic application: a split-pane Markdown file browser that lists `.md` files from the filesystem and renders their contents. It registers two bridge handlers — `list-files` to scan the workspace directory for Markdown files, and `read-file` to load and return file contents:
+
+```rust
+use std::fs;
+use std::path::Path;
+use serde_json::json;
+use webkit_rust::WebKitApp;
+
+fn main() {
+    println!("Starting webkit-rust Markdown Viewer app...");
+
+    let mut app = WebKitApp::new("Markdown Viewer — webkit-rust", 900, 700);
+
+    app.register_handler("list-files", |_payload| {
+        let dir = ".";
+
+        let mut files = Vec::new();
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && path.extension().map_or(false, |ext| ext == "md") {
+                    if let Some(p_str) = path.to_str() {
+                        files.push(p_str.to_string());
+                    }
+                }
+            }
+        }
+
+        if files.is_empty() {
+            if let Ok(entries) = fs::read_dir("webkit-rust") {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() && path.extension().map_or(false, |ext| ext == "md") {
+                        if let Some(p_str) = path.to_str() {
+                            files.push(p_str.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        json!({ "files": files })
+    });
+
+    app.register_handler("read-file", |payload| {
+        let path_str = payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+
+        let path = Path::new(path_str);
+        if path.exists() && path.is_file() {
+            match fs::read_to_string(path) {
+                Ok(content) => json!({ "content": content, "path": path_str }),
+                Err(e) => json!({ "error": format!("Could not read file: {}", e) }),
+            }
+        } else {
+            json!({ "error": format!("File not found: {}", path_str) })
+        }
+    });
+
+    // HTML with sidebar file list and content viewer pane
+    // ... (full HTML/CSS/JS in the source file)
+
+    app.load_html(html);
+    app.run();
+
+    println!("App loop terminated successfully.");
+}
+```
+
+The JavaScript side uses two `window.webkit_rust.invoke()` calls: `list-files` populates a sidebar with clickable file entries, and `read-file` fetches and displays the selected file's content in the main viewer pane.
+
+To run this example on a macOS system:
+
+```bash
+cargo run --example markdown_viewer -p webkit-rust
+```
+
+This example shows how multiple bridge handlers can cooperate to build a functional desktop tool — scanning the local filesystem from Rust, sending results to the WebKit UI, and responding to user selections.
 
 
 ## Wrap-up
