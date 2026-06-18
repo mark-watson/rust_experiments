@@ -16,5 +16,6 @@ members = [
     "Probability",
     "symbolic-math",
     "webkit-rust",
+    "graphsearch",
 ]
 resolver = "2"

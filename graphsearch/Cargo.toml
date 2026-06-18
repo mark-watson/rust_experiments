@@ -1,0 +1,8 @@
+[package]
+name = "graphsearch"
+version = "0.1.0"
+edition = "2021"
+description = "Graph search library: DFS, BFS, and A* search"
+license = "Apache-2.0"
+
+[dependencies]
