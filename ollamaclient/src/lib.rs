@@ -23,6 +23,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Error type
@@ -123,12 +124,15 @@ impl OllamaClient {
         let host = std::env::var("OLLAMA_HOST")
             .unwrap_or_else(|_| "http://localhost:11434".to_string());
         let model = std::env::var("OLLAMA_MODEL")
-            .unwrap_or_else(|_| "llama3.2".to_string());
+            .unwrap_or_else(|_| "qwen3.5:2b".to_string());
 
         Self {
             host,
             model,
-            client: reqwest::blocking::Client::new(),
+            client: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .build()
+                .expect("Failed to build HTTP client"),
         }
     }
 
@@ -144,7 +148,10 @@ impl OllamaClient {
         Self {
             host: host.to_string(),
             model: model.to_string(),
-            client: reqwest::blocking::Client::new(),
+            client: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .build()
+                .expect("Failed to build HTTP client"),
         }
     }
 
@@ -162,6 +169,7 @@ impl OllamaClient {
     /// let response = client.completions("Hello!").unwrap();
     /// ```
     pub fn completions(&self, prompt: &str) -> Result<String, OllamaError> {
+        eprintln!("Using model: {}", self.model);
         let request = ChatRequest {
             model: self.model.clone(),
             messages: vec![Message {
@@ -186,38 +194,19 @@ impl OllamaClient {
     }
 
     /// Send a completion with a system prompt.
+    ///
+    /// The system prompt is folded into the user message rather than sent as a
+    /// separate `system` role, because many smaller models (e.g. qwen3.5:2b)
+    /// don't handle `system`-role messages and hang.
     pub fn completions_with_system(
         &self,
         system_prompt: &str,
         user_prompt: &str,
     ) -> Result<String, OllamaError> {
-        let request = ChatRequest {
-            model: self.model.clone(),
-            messages: vec![
-                Message {
-                    role: "system".to_string(),
-                    content: system_prompt.to_string(),
-                },
-                Message {
-                    role: "user".to_string(),
-                    content: user_prompt.to_string(),
-                },
-            ],
-            stream: false,
-        };
-
-        let url = format!("{}/api/chat", self.host);
-        let response: ChatResponse = self
-            .client
-            .post(&url)
-            .json(&request)
-            .send()?
-            .json()?;
-
-        response
-            .message
-            .map(|m| m.content)
-            .ok_or_else(|| OllamaError::NoResponse("No message in response".into()))
+        let combined = format!(
+            "<system>\n{system_prompt}\n</system>\n\n{user_prompt}"
+        );
+        self.completions(&combined)
     }
 
     /// Summarize text using the LLM.
@@ -263,7 +252,7 @@ mod tests {
     fn test_client_with_host_and_model() {
         let client = OllamaClient::with_host_and_model("http://myhost:11434", "phi3");
         assert_eq!(client.host, "http://myhost:11434");
-        assert_eq!(client.model, "phi3");
+        assert_eq!(client.model, "pqwen3.5:2b");
     }
 
     #[test]

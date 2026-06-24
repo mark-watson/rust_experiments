@@ -10,6 +10,7 @@ members = [
     "neural",
     "sparqlclient",
     "ollamaclient",
+    "openaiclient",
     "Karpathy_MicroGPT",
     "knowledge-base-navigator",
     "lightpanda",
