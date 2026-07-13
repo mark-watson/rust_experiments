@@ -1,6 +1,12 @@
 # Classic AI: Graph Search Algorithms
 
-Graph search is foundational to artificial intelligence. Whether finding the shortest path through a maze, planning a route on a map, or navigating a game tree, the ability to systematically explore connected states underpins many AI techniques. In this chapter we implement four search algorithms across two Rust crates:
+Graph search is one of the oldest and most versatile ideas in artificial intelligence. The insight is simple: many hard problems can be modeled as a graph — nodes represent states, edges represent transitions — and then solved by systematically exploring the graph to find a path from an initial state to a goal state.
+
+The problems that fit this model span an enormous range. **Route planning** — GPS navigation systems model road networks as weighted directed graphs and run Dijkstra's algorithm millions of times per second. **Game playing** — chess engines explore game trees where nodes are board positions and edges are legal moves; DeepBlue searched up to 200 million positions per second. **Robotics** — path planners represent a robot's configuration space as a graph and find collision-free paths using A\* variants. **Puzzles** — the 8-puzzle, Rubik's Cube, and sokoban all yield to graph search. **AI planning** — scheduling algorithms, logistics optimizers, and constraint solvers model planning problems as state-space graphs.
+
+Graph search was a core topic in AI research from the 1950s through the 1980s and is still taught in every AI course today, because it reveals something fundamental: the tension between **completeness** (guaranteed to find a solution if one exists), **optimality** (guaranteed to find the best solution), and **efficiency** (not wasting time exploring hopeless states). Different algorithms navigate this three-way tradeoff differently, and the right choice depends entirely on the problem.
+
+In this chapter we implement four search algorithms across two Rust crates:
 
 - **Breadth-First Search (BFS)** — explores level by level, guaranteeing the shortest path by edge count
 - **Depth-First Search (DFS)** — plunges deep first, memory-efficient for deep graphs
@@ -37,11 +43,11 @@ license = "Apache-2.0"
 
 ## Part 1 — mazesearch: Integer-Indexed Graphs
 
-The `mazesearch` crate represents a graph using adjacency lists with integer node indices. This is the simplest representation and a direct port of the Java `search/graph` package.
+The `mazesearch` crate uses adjacency lists with integer node indices. This is the simplest representation, efficient for sparse graphs where most pairs of nodes have no direct edge, and a direct port of the Java `search/graph` package.
 
 ### Graph Representation
 
-Nodes are identified by `usize` indices (0 to `n-1`). Edges are stored as adjacency lists — a `Vec<Vec<usize>>` where `adjacency[i]` contains all nodes connected to node `i`. Node labels are optional strings for display purposes.
+Nodes are `usize` indices (0 to `n-1`). Edges are stored as adjacency lists — a `Vec<Vec<usize>>` where `adjacency[i]` contains all nodes connected to node `i`. Optional string labels give nodes human-readable names for display:
 
 ```rust
 #[derive(Debug, Clone)]
@@ -86,11 +92,11 @@ impl Graph {
 }
 ```
 
-Edges are undirected: `add_edge(a, b)` adds `b` to `a`'s adjacency list and `a` to `b`'s list. Duplicate edges are silently ignored.
+`add_edge` is symmetric — every edge is recorded in both directions, making this an undirected graph. Duplicate edges are silently ignored. The `neighbors` method returns a `&[usize]` slice — a borrowed view into the adjacency list — which allows callers to iterate over neighbors without copying.
 
 ### Rust Concept: `VecDeque` for BFS Queues
 
-Rust's `VecDeque` (double-ended queue) provides O(1) push to the back and O(1) pop from the front. This is exactly the FIFO behavior BFS requires. A plain `Vec` would give O(n) for pop from the front, which would degrade BFS performance on large graphs.
+BFS requires a FIFO (first-in, first-out) queue: nodes should be dequeued in the order they were enqueued, ensuring that all nodes at distance `d` from the start are processed before any node at distance `d+1`. Rust's `VecDeque` (double-ended queue) provides O(1) `push_back` and O(1) `pop_front`. A plain `Vec` would give O(n) for `pop_front` because every remaining element would need to shift left — acceptable for small graphs, but a performance cliff for large ones.
 
 ### The GraphSearch Trait
 
@@ -105,7 +111,7 @@ pub trait GraphSearch {
 
 ### Rust Concept: Traits as Interfaces
 
-Traits are Rust's primary abstraction mechanism, analogous to Java interfaces. Any type that implements `GraphSearch` must provide `find_path` and `name`. We can then store different search strategies in a `Vec<Box<dyn GraphSearch>>` and dispatch to them polymorphically at runtime:
+Traits are Rust's primary abstraction mechanism, analogous to Java interfaces or Go interfaces. Any type that implements `GraphSearch` must provide `find_path` and `name`. Different search strategies can be stored in a `Vec<Box<dyn GraphSearch>>` and used interchangeably at runtime:
 
 ```rust
 let strategies: Vec<Box<dyn GraphSearch>> = vec![
@@ -118,11 +124,11 @@ for strategy in &strategies {
 }
 ```
 
-The `dyn` keyword signals dynamic dispatch through a vtable. `Box` heap-allocates the trait object so its size is known at compile time.
+The `dyn` keyword enables *dynamic dispatch* — the method to call is resolved at runtime through a vtable, just like a virtual method in Java. `Box<dyn GraphSearch>` heap-allocates the trait object so the compiler knows its size. This costs one pointer indirection per call, which is negligible for anything as slow as graph search, but would matter in a tight numerical inner loop.
 
 ### Breadth-First Search (BFS)
 
-BFS explores nodes in order of increasing distance from the start. It uses a `VecDeque` as a FIFO queue, a `visited` boolean array to avoid revisiting nodes, and a `predecessor` array to reconstruct the path once the goal is found:
+BFS is the algorithm of choice whenever you need the shortest path in terms of edge count, or when all edges have equal cost. It works by expanding nodes in waves: all nodes at distance 1 from the start, then all nodes at distance 2, and so on. The first time the goal is reached, no shorter path can exist.
 
 ```rust
 pub struct BreadthFirst;
@@ -155,20 +161,18 @@ impl GraphSearch for BreadthFirst {
             }
         }
 
-        None // No path found
+        None
     }
 
-    fn name(&self) -> &str {
-        "BFS"
-    }
+    fn name(&self) -> &str { "BFS" }
 }
 ```
 
-BFS guarantees the shortest path in terms of edge count. When the goal is first encountered, no shorter path can exist because nodes are discovered in non-decreasing order of distance.
+Three arrays drive the algorithm. `visited[i]` prevents cycles by marking nodes that have already been enqueued. `predecessor[i]` records which node led to node `i`, enabling path reconstruction when the goal is found. The `queue` holds the frontier — nodes discovered but not yet expanded. When the goal is found, we immediately reconstruct and return the path rather than continuing to explore.
 
 ### Depth-First Search (DFS)
 
-DFS plunges as deep as possible along each branch before backtracking. We implement it with a recursive helper that maintains a `visited` set and a mutable `path`:
+DFS explores as deep as possible along each branch before backtracking. It uses far less memory than BFS on deep graphs — the call stack replaces the queue — but it does not guarantee the shortest path. It finds the first path it encounters, which depends on the order of neighbors in the adjacency list.
 
 ```rust
 pub struct DepthFirst;
@@ -184,9 +188,7 @@ impl GraphSearch for DepthFirst {
         }
     }
 
-    fn name(&self) -> &str {
-        "DFS"
-    }
+    fn name(&self) -> &str { "DFS" }
 }
 
 fn dfs_helper(
@@ -211,16 +213,16 @@ fn dfs_helper(
         }
     }
 
-    path.pop(); // Backtrack
+    path.pop(); // Backtrack — remove current from path on failure
     false
 }
 ```
 
-The key detail is `path.pop()` — when a branch is exhausted without finding the goal, we unwind by removing the current node from the path. DFS does not guarantee the shortest path; it returns the first path discovered by the search order.
+The critical line is `path.pop()`. When DFS has explored all neighbors of `current` without finding the goal, it removes `current` from the path before returning `false`. This backtracking unwinds the path to the last branch point, ready to try a different direction. The path vector always contains exactly the nodes on the current depth-first search branch.
 
 ### Path Reconstruction
 
-Both BFS and DFS share a path reconstruction helper that walks the `predecessor` array backwards from the goal:
+BFS stores paths implicitly in the `predecessor` array. The path reconstruction helper walks it backwards:
 
 ```rust
 fn reconstruct_path(predecessor: &[Option<usize>], start: usize, goal: usize) -> Vec<usize> {
@@ -236,9 +238,9 @@ fn reconstruct_path(predecessor: &[Option<usize>], start: usize, goal: usize) ->
 }
 ```
 
-### Convenience Functions
+Walking backwards from goal to start produces the path in reverse, so we reverse it before returning. The `expect` is safe here because BFS only calls `reconstruct_path` after successfully reaching the goal, guaranteeing that every node on the path has a valid predecessor.
 
-For ergonomic use, we expose free functions that delegate to the trait implementations:
+### Convenience Functions
 
 ```rust
 pub fn bfs(graph: &Graph, start: usize, goal: usize) -> Option<Vec<usize>> {
@@ -252,8 +254,6 @@ pub fn dfs(graph: &Graph, start: usize, goal: usize) -> Option<Vec<usize>> {
 
 ### Example: Finding Paths in a Labeled Graph
 
-The `mazesearch` example constructs a 6-node graph with named nodes and runs both BFS and DFS:
-
 ```
 Graph: A--B--C
        |     |
@@ -266,7 +266,7 @@ Path: A → D → E → F (length 3)
 Path: A → B → C → F (length 3)
 ```
 
-BFS found the southern route (A-D-E-F), DFS found the northern route (A-B-C-F). Both are valid paths; BFS happened to visit D before B due to edge insertion order. DFS plunged east from A through B and C before exploring the southern branch.
+BFS and DFS found paths of the same length here because the graph is small and symmetric. In a larger, denser graph, BFS would find the genuinely shortest path while DFS might find a much longer one.
 
 ### Build and Test
 
@@ -278,7 +278,7 @@ cargo run -p mazesearch --example example
 
 ## Part 2 — graphsearch: Generic Weighted Graphs
 
-The `graphsearch` crate generalizes the search algorithms over any node type `T` that satisfies `Eq + Hash + Clone + Debug`. Instead of integer indices, nodes can be strings, tuples, or custom structs. Edges carry a `f64` cost, enabling weighted search — essential for A\*.
+The `graphsearch` crate generalizes the search algorithms over any node type `T` satisfying `Eq + Hash + Clone + Debug`. Edges carry `f64` cost values, enabling weighted search and the A\* algorithm.
 
 ### Generic Graph Representation
 
@@ -290,21 +290,11 @@ pub struct Edge<T> {
     pub cost: f64,
 }
 
-impl<T: Eq + Hash + Clone> Edge<T> {
-    pub fn new(from: T, to: T, cost: f64) -> Self {
-        Edge { from, to, cost }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Graph<T> {
     edges: Vec<Edge<T>>,
 }
-```
 
-The graph is an edge list. We use `Eq + Hash` bounds so nodes can serve as keys in `HashMap`, and `Clone` so we can duplicate nodes when building paths. The `neighbors` method filters edges on the fly:
-
-```rust
 impl<T: Eq + Hash + Clone> Graph<T> {
     pub fn add_edge(&mut self, from: T, to: T, cost: f64) {
         self.edges.push(Edge::new(from, to, cost));
@@ -327,17 +317,17 @@ impl<T: Eq + Hash + Clone> Graph<T> {
 
 ### Rust Concept: Generics with Trait Bounds
 
-The type parameter `<T: Eq + Hash + Clone>` constrains what types can be used as nodes. Each bound enables a specific capability:
+The type parameter `<T: Eq + Hash + Clone>` constrains the node type. Each bound unlocks a capability:
 
-- `Eq` — nodes can be compared for equality (required by `HashMap` keys)
-- `Hash` — nodes can be hashed (required by `HashMap`)
-- `Clone` — nodes can be duplicated when building result paths
+- `Eq` — nodes can be compared for equality, required for `HashMap` keys and the `neighbor == goal` check
+- `Hash` — nodes can be hashed, required for `HashMap` keys
+- `Clone` — nodes can be duplicated when building result paths and inserting into maps
 
-Unlike the `mazesearch` crate which hardcodes `usize` indices, the generic approach lets us use any type that satisfies these bounds — strings, enums, tuple structs, or custom types — without modifying the graph library.
+Because we use generics rather than trait objects, Rust *monomorphizes* the code: it generates a separate, fully specialized implementation for each concrete `T` used in the program. When `T = String`, `Graph<String>` is its own compiled type with no dynamic dispatch overhead.
 
 ### The SearchResult Type
 
-Both BFS and DFS in `graphsearch` return a richer `SearchResult<T>` instead of a bare `Option<Vec<T>>`:
+Both BFS and DFS in `graphsearch` return a richer result type:
 
 ```rust
 #[derive(Debug, Clone)]
@@ -348,62 +338,17 @@ pub struct SearchResult<T> {
 }
 ```
 
-The `visited_count` field lets us compare algorithm efficiency. BFS and DFS always report `cost: 0.0` since they ignore edge weights.
-
-### BFS and DFS on Generic Graphs
-
-The generic BFS implementation uses `HashMap<T, Option<T>>` for the visited/predecessor map instead of fixed-size `Vec` arrays. The algorithm is structurally identical to the `mazesearch` BFS — `VecDeque` FIFO queue, expand frontier, reconstruct path.
-
-DFS uses a recursive inner function (allowed in Rust via nested function definitions). The inner `dfs_recursive` function captures the graph and goal by reference from the outer scope:
-
-```rust
-pub fn dfs<T>(graph: &Graph<T>, start: &T, goal: &T) -> SearchResult<T>
-where
-    T: Eq + Hash + Clone + fmt::Debug,
-{
-    let mut visited = HashMap::new();
-    let mut visited_count = 0;
-
-    fn dfs_recursive<T: Eq + Hash + Clone + fmt::Debug>(
-        graph: &Graph<T>,
-        current: &T,
-        goal: &T,
-        visited: &mut HashMap<T, Option<T>>,
-        visited_count: &mut usize,
-    ) -> bool {
-        *visited_count += 1;
-        if current == goal {
-            return true;
-        }
-        for (neighbor, _cost) in graph.neighbors(current) {
-            if !visited.contains_key(&neighbor) {
-                visited.insert(neighbor.clone(), Some(current.clone()));
-                if dfs_recursive(graph, &neighbor, goal, visited, visited_count) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    visited.insert(start.clone(), None);
-    let found = dfs_recursive(graph, start, goal, &mut visited, &mut visited_count);
-
-    SearchResult {
-        path: if found { Some(reconstruct_path(&visited, start, goal)) } else { None },
-        cost: 0.0,
-        visited_count,
-    }
-}
-```
+`visited_count` lets us compare algorithm efficiency across strategies — a concrete measurement of how much of the graph each algorithm had to explore.
 
 ### A\* Search
 
-A\* combines the actual cost from the start (`g(n)`) with a heuristic estimate to the goal (`h(n)`) to prioritize which node to expand next. The evaluation function is `f(n) = g(n) + h(n)`. A\* guarantees the optimal (lowest-cost) path when the heuristic is *admissible* — it must never overestimate the true remaining cost.
+A\* is one of the most important algorithms in all of computer science. Peter Hart, Nils Nilsson, and Bertram Raphael introduced it at Stanford in 1968. It combines BFS's guarantee of optimality with a **heuristic function** `h(n)` that estimates how far each node is from the goal. Nodes that appear close to the goal (low `h(n)`) are expanded first, dramatically reducing the number of nodes examined compared to Dijkstra's blind expansion.
+
+The key requirement is that `h(n)` must be **admissible**: it must never overestimate the true remaining cost. If `h(n)` guarantees this, A\* is guaranteed to find the optimal path. Common admissible heuristics include Euclidean distance for geographic graphs (the straight-line distance is never longer than the actual road distance) and Manhattan distance for grid mazes.
 
 #### Rust Concept: BinaryHeap as a Min-Priority Queue
 
-Rust's `BinaryHeap` is a max-heap by default — `pop()` returns the *largest* element. For A\* we need a min-heap (smallest `f(n)` first). We invert the ordering by implementing `Ord` on our `State` struct so that lower `estimated` values compare as *greater*:
+A\* needs to expand the node with the lowest `f(n) = g(n) + h(n)` at each step — a min-priority queue. Rust's `BinaryHeap` is a max-heap by default. To make it behave as a min-heap, we implement `Ord` on our `State` struct with reversed comparison:
 
 ```rust
 #[derive(Clone)]
@@ -422,11 +367,11 @@ impl<T: Eq> Ord for State<T> {
 }
 ```
 
-By comparing `other.estimated` against `self.estimated` (note the reversal), the `BinaryHeap` pops the state with the smallest `f(n)` first.
+By comparing `other.estimated` against `self.estimated` (reversed), the `BinaryHeap` pops the state with the **smallest** `f(n)` first — exactly what A\* requires.
 
-#### Rust Concept: Closures for Heuristics
+#### Closures for Heuristics
 
-The heuristic is passed as a generic closure `H: Fn(&T) -> f64`. This lets callers supply any function, lambda, or capturing closure as the heuristic without boxing or dynamic dispatch — the compiler monomorphizes `a_star` for each concrete heuristic type.
+The heuristic is passed as a generic closure `H: Fn(&T) -> f64`. This lets callers supply any function — a lambda, a capturing closure, or a function pointer — without boxing or dynamic dispatch:
 
 ```rust
 pub fn a_star<T, H>(graph: &Graph<T>, start: &T, goal: &T, heuristic: H) -> SearchResult<T>
@@ -440,11 +385,7 @@ where
     let mut visited_count = 0;
 
     let h_start = heuristic(start);
-    open.push(State {
-        node: start.clone(),
-        cost: 0.0,
-        estimated: h_start,
-    });
+    open.push(State { node: start.clone(), cost: 0.0, estimated: h_start });
     best_cost.insert(start.clone(), 0.0);
 
     while let Some(state) = open.pop() {
@@ -460,9 +401,7 @@ where
 
         // Skip stale entries — a better path to this node was already found
         if let Some(&best) = best_cost.get(&state.node) {
-            if state.cost > best {
-                continue;
-            }
+            if state.cost > best { continue; }
         }
 
         for (neighbor, edge_cost) in graph.neighbors(&state.node) {
@@ -476,37 +415,26 @@ where
                 best_cost.insert(neighbor.clone(), new_cost);
                 came_from.insert(neighbor.clone(), Some(state.node.clone()));
                 let estimated = new_cost + heuristic(&neighbor);
-                open.push(State {
-                    node: neighbor,
-                    cost: new_cost,
-                    estimated,
-                });
+                open.push(State { node: neighbor, cost: new_cost, estimated });
             }
         }
     }
 
-    SearchResult {
-        path: None,
-        cost: 0.0,
-        visited_count,
-    }
+    SearchResult { path: None, cost: 0.0, visited_count }
 }
 ```
 
-The `best_cost` map tracks the cheapest known cost to each node. When we pop a state from the heap whose cost exceeds the recorded best, we skip it — a cheaper route to that node was found via a different path while this entry sat in the queue.
+The `best_cost` map stores the cheapest known path cost to each node. When we pop a state whose cost exceeds the recorded best, we skip it — a shorter route to that node was found via a different path while this entry sat in the queue. This *lazy deletion* pattern avoids the complexity of updating the priority queue when a better path is found.
 
 #### Dijkstra's Algorithm as a Special Case
 
-When the heuristic is the constant-zero function `|_| 0.0`, A\* reduces to Dijkstra's algorithm — the evaluation function becomes `f(n) = g(n)`, expanding nodes purely by actual cost from the start. This is useful when no domain-specific heuristic is available but optimal paths are still required.
+When the heuristic is the zero function `|_| 0.0`, A\* reduces to Dijkstra's algorithm. No heuristic guidance means the algorithm expands purely by accumulated cost, guaranteeing the globally optimal path even when no domain knowledge about the graph's geometry is available:
 
 ```rust
-// A* with zero heuristic is equivalent to Dijkstra's algorithm
 let result = a_star(&graph, &"A", &"D", |_| 0.0);
 ```
 
 ### Example: Weighted Shortest Path
-
-The `graphsearch` demo constructs a weighted undirected graph and compares all three algorithms:
 
 ```
 Graph nodes: ["D", "B", "A", "E", "C"]
@@ -515,24 +443,13 @@ BFS from A to D:
   path:  Some(["A", "B", "D"])       // shortest by edge count (2 edges)
   visited 4 nodes
 
-DFS from A to D:
-  path:  Some(["A", "B", "D"])       // first path found
-  visited 3 nodes
-
 A* from A to D:
   path:  Some(["A", "B", "E", "D"])  // lowest cost (1 + 1 + 1 = 3)
   cost:  3
   visited 4 nodes
 ```
 
-BFS finds the 2-edge path A→B→D but ignores that its total cost is 4 (1 + 3). A\* finds the 3-edge path A→B→E→D with total cost 3 (1 + 1 + 1), which is cheaper despite having more edges. This illustrates the fundamental difference: BFS minimizes edge count, A\* minimizes cost.
-
-### Build and Test
-
-```bash
-cargo test -p graphsearch
-cargo run -p graphsearch --example demo
-```
+BFS finds the 2-edge path A→B→D with total cost 4 (1+3). A\* finds the 3-edge path A→B→E→D with total cost 3 (1+1+1). BFS minimizes edge count; A\* minimizes total cost. In real route planning, the A\* result is almost always what the user wants.
 
 
 ## Algorithm Comparison
@@ -540,41 +457,17 @@ cargo run -p graphsearch --example demo
 | Property | BFS | DFS | A\* |
 |----------|-----|-----|-----|
 | **Data structure** | `VecDeque` (FIFO) | Recursion (LIFO) | `BinaryHeap` (priority) |
-| **Guarantees shortest path?** | Yes (by edge count) | No | Yes (by cost, with admissible heuristic) |
+| **Guarantees shortest path?** | Yes (by edge count) | No | Yes (by cost, admissible heuristic) |
 | **Uses edge weights?** | No | No | Yes |
-| **Space complexity** | O(b^d) — keeps frontier | O(d) — recursion depth | O(b^d) — keeps frontier + costs |
-| **Requires heuristic?** | No | No | Yes (zero heuristic → Dijkstra) |
-| **Best for** | Unweighted graphs, shortest hop count | Deep graphs, memory-constrained | Weighted graphs, route planning |
-
-Where `b` is branching factor and `d` is solution depth.
+| **Space complexity** | O(b^d) — keeps frontier | O(d) — recursion depth | O(b^d) + cost maps |
+| **Requires heuristic?** | No | No | Yes (zero → Dijkstra) |
+| **Best for** | Unweighted, shortest hops | Deep trees, memory-constrained | Weighted graphs, route planning |
 
 
-## Rust Concepts Summary
+## Wrap-up
 
-| Concept | Where Used |
-|---------|------------|
-| **Traits** | `GraphSearch` trait in `mazesearch`; polymorphic dispatch over BFS/DFS |
-| **Trait objects** (`Box<dyn>`) | `Vec<Box<dyn GraphSearch>>` for runtime strategy selection |
-| **Generics with bounds** | `Graph<T: Eq + Hash + Clone>` in `graphsearch` |
-| **`VecDeque`** | BFS FIFO queue in both crates |
-| **`BinaryHeap`** | A\* priority queue with reversed `Ord` for min-heap behavior |
-| **`HashMap`** | Predecessor tracking, visited sets, best-cost bookkeeping |
-| **Closures** | A\* heuristic `H: Fn(&T) -> f64` |
-| **Nested functions** | `dfs_recursive` inside `dfs` in `graphsearch` |
-| **`Option<Vec<T>>`** | Idiomatic "found or not" return in `mazesearch` |
-| **`SearchResult<T>`** | Richer return type with path, cost, and visited count in `graphsearch` |
-| **Recursive backtracking** | DFS implementation in both crates |
-| **Derive macros** | `Debug`, `Clone` on graph data structures |
-| **Ownership & borrowing** | Graph is owned; searches borrow `&Graph` |
+Graph search algorithms are not relics from AI's past — they are running right now in your GPS app, in the game AI that controls enemy behavior in every major title, in the logistics systems that plan optimal shipping routes, and in the robotic path planners that navigate warehouse floors. The algorithms in this chapter are the exact algorithms (or close variants) used in those systems.
 
-The two crates demonstrate complementary design philosophies: `mazesearch` uses trait objects and concrete integer indices (closer to the Java original), while `graphsearch` uses generics to abstract over node type and weighted edges, enabling A\* and Dijkstra's algorithm.
+What this chapter illustrates about Rust is equally important: the trait system (`GraphSearch`) enables algorithm polymorphism without runtime overhead for generic code; `BinaryHeap` with an inverted `Ord` implementation is a clean idiom for min-priority queues; and generic type bounds (`T: Eq + Hash + Clone`) let us write a single A\* implementation that works on strings, integers, coordinates, or any custom type — with zero performance penalty compared to a hardcoded version.
 
-
-## Source
-
-- **mazesearch**: Ported from the Java `search/graph` package in [Java-AI-Book](https://github.com/mark-watson/Java-AI-Book).
-- **graphsearch**: Original Rust implementation extending BFS/DFS with generic types and A\* search.
-
-## License
-
-Copyright Mark Watson. Apache 2 License.
+In the next chapter we move from deterministic search to probabilistic optimization. Where graph search explores a structured space with clear transitions, genetic algorithms evolve solutions through random variation and selection — ideal for problems where the state space is too large to search exhaustively, and where the objective function is complex, non-differentiable, or difficult to describe as a graph.

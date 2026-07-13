@@ -1,8 +1,14 @@
 # User Interfaces: Native Desktop Apps with WebKit
 
-The AI tools we have built throughout this book are powerful, but command-line interfaces are not always the best way to expose capabilities to end users. If we want to build interactive chat windows, entity visualization graphs, or math engines, we need a graphical user interface (GUI).
+The AI tools we have built throughout this book are powerful command-line systems, but command-line interfaces are not always the right delivery mechanism. A text categorization engine gains enormous practical value when non-technical users can paste documents into a clean text box and read highlighted results. An entity recognition system becomes far more useful when the output is an interactive tag cloud rather than a list of strings. A local LLM assistant is more approachable with a proper chat interface than with `stdin`/`stdout`.
 
-In this chapter, we build a lightweight framework for creating native macOS desktop applications. This project is ported from the Common Lisp `webkit-cl` library. It uses the system's native Cocoa windowing library and WebKit engine (`WKWebView`) to render UI pages built with standard HTML, CSS, and JavaScript, while routing application logic to a fast, compiled Rust backend.
+Building graphical user interfaces in Rust presents a classic tradeoff. Pure native GUI frameworks (like `iced`, `egui`, or platform-specific bindings) give you maximum performance and native look-and-feel, but require you to learn a new widget model and rebuild all the UI expertise most developers already have as web knowledge — CSS layout, responsive design, animations, rich text formatting. Electron-style frameworks (wrapping your app in a bundled Chromium) sidestep this by letting you write standard HTML/CSS/JavaScript, but ship a 200 MB runtime for every deployment.
+
+The **webkit-rust** crate takes a middle path: use the platform's *built-in* web rendering engine to display web-technology UI, with a compiled Rust backend for business logic. On macOS, the platform already ships WebKit (`WKWebView`) — the same engine that powers Safari. We get full HTML5/CSS3/JavaScript for UI without bundling any browser runtime, and we get Rust's performance and safety for the logic that matters. The resulting application is small, native-feeling, and requires no Chromium dependency.
+
+This hybrid approach is not unique to macOS. Tauri — a popular cross-platform desktop application framework in the Rust ecosystem — follows the same architecture: WebView for rendering, Rust for the backend, a JSON bridge for communication. Our `webkit-rust` crate is a minimal, educational implementation of the same core pattern.
+
+In this chapter we build the framework, then demonstrate it with three example applications: a static Hello World, an interactive counter that uses a Rust-backed JSON bridge, and a file browser that reads the local filesystem from Rust and displays Markdown content in the WebView.
 
 The source code for this chapter is in the **webkit-rust** crate.
 
@@ -441,10 +447,15 @@ This example shows how multiple bridge handlers can cooperate to build a functio
 
 ## Wrap-up
 
-The **webkit-rust** crate shows:
+The **webkit-rust** crate demonstrates the most advanced Rust patterns in this book:
 
-- Building hybrid graphical interfaces using **unsafe FFI** boundaries.
-- Protecting the runtime against FFI crashes using `std::panic::catch_unwind`.
-- Managing low-level memory cleanup automatically using the `Drop` trait.
+- **Unsafe FFI boundaries** — calling Objective-C via `extern "C"` declarations that the Rust type system cannot verify, wrapped in a safe public API that it can.
+- **RAII and `Drop`** — the `Drop` trait guarantees that every native window created is destroyed when the `WebKitApp` goes out of scope, eliminating the entire class of resource-leak bugs that plague manual cleanup in C.
+- **`catch_unwind` for FFI safety** — preventing a Rust panic from propagating across a C ABI boundary, where it would be undefined behavior.
+- **`Box<dyn Fn(Value) -> Value>`** — storing heterogeneous closures as trait objects in a `HashMap`, enabling an open-ended set of named command handlers.
 
-You now have a complete set of tools to compile, search, analyze, and build interactive interfaces for artificial intelligence applications in Rust!
+The `unsafe` keyword appears extensively here, which may seem at odds with Rust's safety reputation. It is not a contradiction — `unsafe` is a scoping mechanism that tells the compiler "this region contains operations I am taking responsibility for verifying, because you cannot." The public API of `WebKitApp` is entirely safe: users register handlers, load HTML, and call `run()` — none of which requires them to think about raw pointers or ABI compatibility. The `unsafe` is encapsulated in the implementation, not exposed to the user.
+
+This is the fundamental architecture of the Rust ecosystem's relationship with unsafe code: platform and library crates absorb the `unsafe` so that application code above them can be `safe`. The entire Linux kernel interface, the entire C standard library, every system call — all accessed safely by Rust application code through carefully audited `unsafe` wrappers.
+
+You now have a complete toolkit: text processing, classical AI algorithms, statistical reasoning, symbolic mathematics, knowledge graph queries, local LLM integration, and graphical interfaces. The final chapter surveys what has been built and suggests where to go next — because the most interesting applications are the ones that combine several of these pieces into something that could not be built with any single tool alone.

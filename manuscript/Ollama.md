@@ -1,10 +1,14 @@
 # Using Local LLMs with Ollama
 
-Running language models on your own hardware gives you privacy, zero per-token cost, and the ability to work offline. The tradeoff is that local models are generally smaller and less capable than the frontier models available through cloud APIs, and running larger models requires significant GPU memory or Apple Silicon unified memory.
+The dominant narrative around large language models assumes you must send your data to a cloud service — paying per token, accepting latency, and trusting a third party with your information. For many real-world applications, that model is the wrong choice. Consider a legal firm analyzing confidential client documents, a hospital summarizing sensitive patient records, a defense contractor processing classified materials, or simply a developer who wants to experiment without incurring costs. For all of these, running language models locally is not just preferable — it may be mandatory.
 
-In this chapter we build a Rust client library for [Ollama](https://ollama.com), the most popular tool for running local models. Ollama handles model downloading, quantization, GPU acceleration, and exposes a simple REST API. Our Rust crate wraps this API with strongly-typed structs and idiomatic error handling.
+The landscape of local LLM inference changed dramatically in 2023, when **Ollama** made it trivially easy to download and run quantized models on consumer hardware. Quantization compresses model weights from 16-bit or 32-bit floats to 4-bit or 8-bit integers, reducing memory requirements by 4–8x with modest accuracy loss. A 7-billion-parameter model that would require 14 GB of 16-bit weights can run in 4 GB with 4-bit quantization — fitting comfortably in the VRAM of a mid-range GPU or the unified memory of an Apple Silicon MacBook.
 
-If you want to go deeper into Ollama, including tool use, agents, RAG, and advanced configuration, see my book [Ollama in Action](https://leanpub.com/ollama-in-action).
+Ollama manages the entire local model lifecycle: downloading quantized weights from a model registry, loading them into GPU memory, serving them through a REST API that mirrors the OpenAI chat format, and automatically unloading models when memory is needed. From a Rust client perspective, calling Ollama looks almost identical to calling OpenAI's API — the same JSON message format, the same request structure, just a different URL.
+
+In this chapter we build a Rust client library for Ollama with a clean, typed API and idiomatic error handling. We also learn several patterns that appear in any Rust application that calls external HTTP services: custom error enums, `serde` derive macros for JSON, `reqwest` for HTTP, and environment variables for configuration.
+
+If you want to go deeper into Ollama — including tool use, agents, Retrieval-Augmented Generation (RAG), embeddings, and multi-model pipelines — see my book [Ollama in Action](https://leanpub.com/ollama-in-action).
 
 The source code for this chapter is in the **ollamaclient** crate.
 
@@ -476,4 +480,8 @@ The **ollamaclient** crate demonstrates several core Rust patterns in a compact 
 - **Builder methods** and the `Default` trait for flexible client construction
 
 Running LLMs locally with Ollama gives you a private, cost-free, offline-capable alternative to cloud APIs. The main tradeoff is capability: local models are less capable than frontier cloud models with hundreds of billions of parameters. For many tasks — text summarization, question answering, code assistance, data extraction — local models perform well enough, and the privacy and cost benefits make them the better choice.
+
+The real excitement begins when you combine the tools from this book: imagine piping documents through the **texttoken** tokenizer, extracting named entities with the **entities** crate, scoring topic relevance with **categorize**, and then using Ollama to generate a final narrative summary that weaves all the extracted information together into a coherent paragraph. Each component does what it does best — the rule-based NLP pipeline is fast and interpretable, the LLM fills in the narrative intelligence that heuristics cannot provide.
+
+The next chapter takes the LLM integration one step further: a conversational knowledge base navigator that uses the Gemini API to identify entities in natural language queries, then retrieves encyclopedic information about those entities — a two-stage pipeline where the LLM is both the entry point and the retrieval engine.
 

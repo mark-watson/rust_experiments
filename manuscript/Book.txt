@@ -4,11 +4,13 @@ Texttoken.md
 Fasttag.md
 Entities.md
 Categorize.md
+Search.md
 Genetic.md
 Neural.md
 Probability.md
 SymbolicMath.md
 Sparqlclient.md
 Ollama.md
+KnowledgeBaseNavigator.md
 WebkitRust.md
 Wrap_Up_foBook.md

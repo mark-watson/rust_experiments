@@ -1,8 +1,12 @@
 # Classic AI: Neural Networks
 
-A backpropagation neural network is a supervised learning model composed of layers of neurons. It processes input signals forward to produce predictions, evaluates the error against expected outputs, and propagates the error backward through the network to update weights via gradient descent.
+In 1986, David Rumelhart, Geoffrey Hinton, and Ronald Williams published a landmark paper that changed AI history: "Learning Representations by Back-Propagating Errors." The backpropagation algorithm had been discovered and rediscovered several times before, but this paper's clear formulation and experimental demonstrations — including teaching a network to learn internal representations for XOR — triggered the first neural network renaissance. Every deep learning system in use today, from image classifiers to large language models, uses a scaled-up version of the algorithm described in that paper.
 
-In this chapter, we build a backpropagation neural network with one hidden layer. This project is ported from the Java `neuralnetworks` codebase. We will learn how to design multidimensional matrix layers in Rust and how to implement JSON serialization for trained networks using `serde`.
+A backpropagation neural network is a **supervised learning** model. It learns by example: you show it many (input, expected-output) pairs, and it adjusts its internal parameters — the weights on connections between neurons — to minimize the difference between its predictions and the correct answers. The adjustment rule is gradient descent: compute how much each weight contributed to the error, then nudge the weight in the direction that reduces the error. The word "backpropagation" refers to the efficient way the error signal is propagated backwards through the layers using the chain rule of calculus.
+
+Networks with one hidden layer — like the one in this chapter — are **universal function approximators**: given enough neurons, they can learn to approximate any continuous function. This theoretical guarantee is what makes them so broadly useful. In practice, the XOR function is the classic benchmark for demonstrating that a network can learn a non-linear input-output relationship — something that a linear model (single-layer perceptron) cannot do. If a network can learn XOR, it has the representational power needed for real tasks.
+
+In this chapter we build a backpropagation neural network from scratch in Rust. We will learn how to design layered matrix computations, implement gradient descent, and serialize trained networks to JSON using `serde`.
 
 The source code for this chapter is in the **neural** crate.
 
@@ -26,7 +30,9 @@ serde_json = "1"
 
 ## Structuring the Network with Serde Mapping
 
-We represent the weights using 2D vectors (`Vec<Vec<f64>>`) and keep activation arrays and transient training data. When serializing the network to save its trained state, we only want to store the network size and weights — we should skip the transient activation arrays and training datasets:
+The network has three layers: input, hidden, and output. It stores two weight matrices: one connecting inputs to hidden neurons (`w1`), and one connecting hidden neurons to output neurons (`w2`). During training and inference, we also need activation arrays to hold the current values at each layer.
+
+A critical serialization requirement: we want to save trained networks to disk so they can be loaded and used later without retraining. But we should only serialize the weights — the activation arrays and training data are transient state that can be reconstructed from the network dimensions. The `#[serde(skip)]` attribute handles this:
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -42,10 +48,9 @@ pub struct NeuralNetwork {
     /// Hidden-to-output weight matrix [num_hidden][num_outputs]
     w2: Vec<Vec<f64>>,
 
-    /// Learning rate for gradient descent
     pub learning_rate: f64,
 
-    // Activation values (transient — not serialized)
+    // Activation values — not serialized (transient per-call state)
     #[serde(skip)]
     inputs: Vec<f64>,
     #[serde(skip)]
@@ -53,7 +58,7 @@ pub struct NeuralNetwork {
     #[serde(skip)]
     outputs: Vec<f64>,
 
-    // Training data (transient — not serialized)
+    // Training data — not serialized (caller provides on each run)
     #[serde(skip)]
     input_training: Vec<Vec<f64>>,
     #[serde(skip)]
@@ -65,22 +70,27 @@ pub struct NeuralNetwork {
 
 ### Rust Concept: `#[serde(skip)]`
 
-The `#[serde(skip)]` attribute tells `serde` to ignore these fields when serializing the struct to JSON, and to initialize them with their type's default value (`Default::default()`) when deserializing. This prevents useless data (like temporary activation states) from cluttering our JSON files.
+The `#[serde(skip)]` attribute instructs `serde` to:
+
+1. **Skip the field when serializing** — it will not appear in the JSON output.
+2. **Initialize the field with `Default::default()` when deserializing** — a `Vec<f64>` will be initialized as an empty vector.
+
+The result is a clean separation between the network's *persistent state* (dimensions and weights, which are serialized) and its *working state* (activation buffers and training data, which are ephemeral). The JSON representation of a trained network contains exactly what is needed to reconstruct it for inference — nothing more.
+
+The weight matrices `w1` and `w2` use `Vec<Vec<f64>>` — a vector of vectors, representing a 2D matrix in row-major form. `w1[i][h]` is the weight from input neuron `i` to hidden neuron `h`. `w2[h][o]` is the weight from hidden neuron `h` to output neuron `o`. This representation is not as memory-efficient as a flat array with manual indexing, but it is clear and idiomatic for a pedagogical implementation.
 
 
 ## Implementing the Feedforward and Backpropagation Logic
 
-The network weights are initialized randomly in $[-0.5, 0.5]$. Training runs sequentially through the loaded dataset using online gradient descent:
+### Initialization
+
+Weights are initialized randomly in the interval $[-0.5, 0.5]$. Random initialization is essential — if all weights started at zero, every neuron in the hidden layer would compute the same value and receive the same gradient update, and the network would never learn any useful internal representations. The random asymmetry lets different neurons specialize for different features:
 
 ```rust
-use rand::Rng;
-
 impl NeuralNetwork {
     pub fn new(num_inputs: usize, num_hidden: usize, num_outputs: usize) -> Self {
         let mut nn = Self {
-            num_inputs,
-            num_hidden,
-            num_outputs,
+            num_inputs, num_hidden, num_outputs,
             w1: vec![vec![0.0; num_hidden]; num_inputs],
             w2: vec![vec![0.0; num_outputs]; num_hidden],
             learning_rate: 0.5,
@@ -93,13 +103,6 @@ impl NeuralNetwork {
         };
         nn.randomize_weights();
         nn
-    }
-
-    pub fn add_training_example(&mut self, inputs: &[f64], outputs: &[f64]) {
-        assert_eq!(inputs.len(), self.num_inputs);
-        assert_eq!(outputs.len(), self.num_outputs);
-        self.input_training.push(inputs.to_vec());
-        self.output_training.push(outputs.to_vec());
     }
 
     pub fn randomize_weights(&mut self) {
@@ -115,15 +118,15 @@ impl NeuralNetwork {
             }
         }
     }
+```
 
-    pub fn recall(&mut self, input: &[f64]) -> Vec<f64> {
-        self.inputs = input.to_vec();
-        self.forward_pass();
-        self.outputs.clone()
-    }
+### The Forward Pass
 
+The forward pass computes the network's prediction for a given input. It flows in two matrix-vector products: input → hidden, then hidden → output. The sigmoid activation function $\sigma(x) = \frac{1}{1 + e^{-x}}$ is applied at each stage to introduce non-linearity:
+
+```rust
     fn forward_pass(&mut self) {
-        // Input → Hidden
+        // Input → Hidden: sum weighted inputs
         for h in 0..self.num_hidden {
             self.hidden[h] = 0.0;
             for i in 0..self.num_inputs {
@@ -131,7 +134,7 @@ impl NeuralNetwork {
             }
         }
 
-        // Hidden → Output
+        // Hidden → Output: apply sigmoid to hidden activations, then sum
         for o in 0..self.num_outputs {
             self.outputs[o] = 0.0;
             for h in 0..self.num_hidden {
@@ -139,12 +142,28 @@ impl NeuralNetwork {
             }
         }
 
-        // Apply sigmoid activation to output layer
+        // Apply sigmoid to output layer
         for o in 0..self.num_outputs {
             self.outputs[o] = sigmoid(self.outputs[o]);
         }
     }
+```
 
+The sigmoid function squashes any real number into the range $(0, 1)$, which has two consequences. First, it provides a smooth non-linearity that the gradient can flow through during backpropagation. Second, output values in $(0, 1)$ are naturally interpreted as probabilities, making sigmoid appropriate for binary classification problems like XOR.
+
+```rust
+fn sigmoid(x: f64) -> f64 {
+    1.0 / (1.0 + (-x).exp())
+}
+```
+
+The derivative of sigmoid, which we need for backpropagation, is elegantly self-referential: $\sigma'(x) = \sigma(x)(1 - \sigma(x))$. If you have already computed the sigmoid output, you can compute its derivative for free. This is why we see `self.outputs[o] * (1.0 - self.outputs[o])` in the training code.
+
+### The Backward Pass (Backpropagation)
+
+Training one example works in three phases: forward pass to get predictions, error computation to measure the mistake, and weight update to reduce the mistake:
+
+```rust
     pub fn train(&mut self) -> f64 {
         if self.input_training.is_empty() {
             return 0.0;
@@ -158,14 +177,15 @@ impl NeuralNetwork {
 
         self.forward_pass();
 
-        // Output error delta: (target - output) * sigmoid_derivative
+        // Compute output error deltas: (target - output) * sigmoid_derivative
+        // This is the gradient of the loss with respect to the pre-activation output
         let mut output_errors = vec![0.0; self.num_outputs];
         for o in 0..self.num_outputs {
             output_errors[o] =
                 (expected[o] - self.outputs[o]) * self.outputs[o] * (1.0 - self.outputs[o]);
         }
 
-        // Backpropagate error to hidden layer
+        // Backpropagate error through the hidden layer using the chain rule
         let mut hidden_errors = vec![0.0; self.num_hidden];
         for h in 0..self.num_hidden {
             let sh = sigmoid(self.hidden[h]);
@@ -175,7 +195,7 @@ impl NeuralNetwork {
             hidden_errors[h] *= sh * (1.0 - sh);
         }
 
-        // Update hidden → output weights
+        // Update hidden → output weights (gradient descent step)
         for o in 0..self.num_outputs {
             for h in 0..self.num_hidden {
                 self.w2[h][o] += self.learning_rate * output_errors[o] * sigmoid(self.hidden[h]);
@@ -189,24 +209,25 @@ impl NeuralNetwork {
             }
         }
 
-        // Return absolute error sum
+        // Return absolute error for monitoring
         let mut error = 0.0;
         for o in 0..self.num_outputs {
             error += (expected[o] - self.outputs[o]).abs();
         }
         error
     }
-}
-
-fn sigmoid(x: f64) -> f64 {
-    1.0 / (1.0 + (-x).exp())
-}
 ```
+
+The weight update rule is the core of gradient descent. For a weight $w$ connecting neuron $j$ to neuron $k$, the update is:
+
+$$w \mathrel{+}= \text{learning\_rate} \times \delta_k \times a_j$$
+
+Where $\delta_k$ is the error delta for neuron $k$ and $a_j$ is the activation of the feeding neuron $j$. The error delta at the output layer is `(expected - output) * sigmoid_derivative`. At the hidden layer, it is the weighted sum of the output deltas that neuron feeds into, scaled by the hidden neuron's own sigmoid derivative. This cascade — from output backwards to input — is the "back" in backpropagation.
+
+The `current_example` index cycles through the training data sequentially, implementing **online gradient descent** (one example per weight update). For small datasets like XOR (four examples), this converges well. For larger datasets, mini-batch gradient descent — averaging gradients over a small batch of examples — provides better stability.
 
 
 ## Saving and Loading Networks
-
-To persist our trained network, we write simple JSON helper methods:
 
 ```rust
 impl NeuralNetwork {
@@ -216,7 +237,7 @@ impl NeuralNetwork {
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let mut nn: Self = serde_json::from_str(json)?;
-        // Reinitialize the transient skipped activation layers
+        // Reinitialize the skipped activation arrays to the correct dimensions
         nn.inputs = vec![0.0; nn.num_inputs];
         nn.hidden = vec![0.0; nn.num_hidden];
         nn.outputs = vec![0.0; nn.num_outputs];
@@ -225,10 +246,10 @@ impl NeuralNetwork {
 }
 ```
 
+After deserializing from JSON, the `#[serde(skip)]` fields contain empty vectors (their `Default` values). We reinitialize them from the serialized dimension fields (`num_inputs`, `num_hidden`, `num_outputs`). This is the post-deserialization repair step — a common pattern when some fields depend on values in other fields.
+
 
 ## Running the Example
-
-The example program (`examples/example.rs`) trains the network on the classic non-linear XOR gate problem and the linear AND gate, then serializes the result:
 
 ```rust
 use neural::NeuralNetwork;
@@ -258,7 +279,6 @@ fn main() {
         println!("  {} XOR {} = {:.3}", inp[0], inp[1], out);
     }
 
-    // === Serialize ===
     let json = nn.to_json().unwrap();
     println!("\nSerialized Network JSON ({} characters)", json.len());
 }
@@ -270,7 +290,6 @@ Run it using Cargo:
 $ cargo run --example example -p neural
 === XOR Neural Network ===
 
-Training XOR (2 inputs, 12 hidden, 1 output)...
   Epoch 10000: error = 0.0465
   Epoch 20000: error = 0.0152
   Epoch 30000: error = 0.0091
@@ -286,13 +305,13 @@ Results:
 Serialized Network JSON (1095 characters)
 ```
 
+The network achieves near-perfect XOR outputs: inputs that should produce 1.0 produce 0.997; inputs that should produce 0.0 produce 0.002. The error steadily decreasing over epochs confirms that gradient descent is working — the network is genuinely learning, not memorizing by luck. Why 12 hidden neurons? Empirically, 12 provides enough capacity to learn XOR quickly while remaining small enough to see clear convergence behavior.
+
 
 ## Wrap-up
 
-The **neural** crate demonstrates:
+You just implemented, from scratch, the algorithm that launched the modern AI era. The backpropagation network in this chapter uses the same fundamental mathematics as the multi-billion-parameter models behind today's AI assistants — forward pass through weighted linear combinations and sigmoid activations, backward pass using the chain rule to compute gradients, gradient descent to update weights. The only differences are scale (12 hidden neurons vs. hundreds of billions of parameters), architecture (one hidden layer vs. dozens of transformer blocks), and activation function (sigmoid vs. ReLU and its variants).
 
-- Implementing backpropagation arithmetic using 2D matrix vectors.
-- Controlling serialization scopes using `#[serde(skip)]` to omit temporary state data.
-- Re-initializing dynamic properties post-deserialization.
+The Rust implementation demonstrates a key pattern that recurs throughout systems programming: mutable borrowed state (`&mut self`) for in-place computation, `#[serde(skip)]` for clean separation of persistent and transient data, and `Vec<Vec<f64>>` as a readable if not maximally performant matrix representation. For production-scale neural networks in Rust, look at the [candle](https://github.com/huggingface/candle) library from Hugging Face, which provides GPU-accelerated tensor operations using the same ownership principles.
 
-Next, we look at statistics and probability reasoning using Bayesian classifiers.
+The next chapter shifts from learning to reasoning: how do we represent and manipulate probability distributions in Rust? Bayesian inference, the mathematical framework that underlies spam filters, medical diagnostics, A/B testing, and probabilistic machine learning, gives us a principled way to update beliefs as evidence arrives — and produces results that are both more interpretable and more robust than neural networks for many small-data problems.
