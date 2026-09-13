@@ -3,8 +3,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         let mut build = cc::Build::new();
-        build.file("src/webkit_rust.m")
-             .flag("-fobjc-arc");
+        build.file("src/webkit_rust.m").flag("-fobjc-arc");
 
         // Enable Web Inspector in debug builds
         if std::env::var("PROFILE").unwrap_or_default() == "debug" {

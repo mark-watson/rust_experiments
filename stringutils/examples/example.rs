@@ -1,4 +1,6 @@
-use stringutils::{contains_any, file_to_string, node_name_from_uri, replace_all, trim_punctuation};
+use stringutils::{
+    contains_any, file_to_string, node_name_from_uri, replace_all, trim_punctuation,
+};
 
 fn main() {
     // === replace_all ===
@@ -22,8 +24,14 @@ fn main() {
     println!("\n=== contains_any ===");
     let text = "The quick brown fox jumps over the lazy dog";
     println!("Text: \"{text}\"");
-    println!("  contains [\"cat\", \"fox\"]: {}", contains_any(text, &["cat", "fox"]));
-    println!("  contains [\"cat\", \"bird\"]: {}", contains_any(text, &["cat", "bird"]));
+    println!(
+        "  contains [\"cat\", \"fox\"]: {}",
+        contains_any(text, &["cat", "fox"])
+    );
+    println!(
+        "  contains [\"cat\", \"bird\"]: {}",
+        contains_any(text, &["cat", "bird"])
+    );
 
     // === trim_punctuation ===
     println!("\n=== trim_punctuation ===");

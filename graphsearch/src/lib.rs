@@ -1,6 +1,10 @@
+//! # graphsearch
+//!
+//! Weighted directed-graph search: breadth-first search, depth-first
+//! search, and A* over a generic edge-list [`Graph`].
+
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
-use std::fmt;
 use std::hash::Hash;
 
 /// A directed edge in the graph.
@@ -79,10 +83,11 @@ pub struct SearchResult<T> {
 // ── Breadth-First Search ───────────────────────────────────────────────────
 
 /// Breadth-first search: finds the shortest path (by number of edges) from
-/// `start` to `goal`. Edge costs are ignored.
+/// `start` to `goal`. The reported `cost` is the sum of edge costs along
+/// the path found.
 pub fn bfs<T>(graph: &Graph<T>, start: &T, goal: &T) -> SearchResult<T>
 where
-    T: Eq + Hash + Clone + fmt::Debug,
+    T: Eq + Hash + Clone,
 {
     let mut queue = VecDeque::new();
     let mut visited = HashMap::new(); // node -> predecessor
@@ -94,9 +99,11 @@ where
     while let Some(current) = queue.pop_front() {
         visited_count += 1;
         if &current == goal {
+            let path = reconstruct_path(&visited, start, goal);
+            let cost = path_cost(graph, &path);
             return SearchResult {
-                path: Some(reconstruct_path(&visited, start, goal)),
-                cost: 0.0,
+                path: Some(path),
+                cost,
                 visited_count,
             };
         }
@@ -117,15 +124,16 @@ where
 
 // ── Depth-First Search ─────────────────────────────────────────────────────
 
-/// Depth-first search: finds a path (not necessarily shortest) from `start` to `goal`.
+/// Depth-first search: finds a path (not necessarily shortest) from `start`
+/// to `goal`. The reported `cost` is the sum of edge costs along the path.
 pub fn dfs<T>(graph: &Graph<T>, start: &T, goal: &T) -> SearchResult<T>
 where
-    T: Eq + Hash + Clone + fmt::Debug,
+    T: Eq + Hash + Clone,
 {
     let mut visited = HashMap::new(); // node -> predecessor
     let mut visited_count = 0;
 
-    fn dfs_recursive<T: Eq + Hash + Clone + fmt::Debug>(
+    fn dfs_recursive<T: Eq + Hash + Clone>(
         graph: &Graph<T>,
         current: &T,
         goal: &T,
@@ -150,13 +158,16 @@ where
     visited.insert(start.clone(), None);
     let found = dfs_recursive(graph, start, goal, &mut visited, &mut visited_count);
 
+    let (path, cost) = if found {
+        let path = reconstruct_path(&visited, start, goal);
+        let cost = path_cost(graph, &path);
+        (Some(path), cost)
+    } else {
+        (None, 0.0)
+    };
     SearchResult {
-        path: if found {
-            Some(reconstruct_path(&visited, start, goal))
-        } else {
-            None
-        },
-        cost: 0.0,
+        path,
+        cost,
         visited_count,
     }
 }
@@ -170,14 +181,14 @@ where
 /// for the result to be optimal.
 pub fn a_star<T, H>(graph: &Graph<T>, start: &T, goal: &T, heuristic: H) -> SearchResult<T>
 where
-    T: Eq + Hash + Clone + fmt::Debug,
+    T: Eq + Hash + Clone,
     H: Fn(&T) -> f64,
 {
     #[derive(Clone)]
     struct State<T> {
         node: T,
-        cost: f64,       // g(n): actual cost from start
-        estimated: f64,  // f(n) = g(n) + h(n)
+        cost: f64,      // g(n): actual cost from start
+        estimated: f64, // f(n) = g(n) + h(n)
     }
 
     impl<T: Eq> PartialEq for State<T> {
@@ -186,17 +197,14 @@ where
         }
     }
     impl<T: Eq> Eq for State<T> {}
-    impl<T: Eq> PartialOrd for State<T> {
-        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-            other.estimated.partial_cmp(&self.estimated)
-        }
-    }
     impl<T: Eq> Ord for State<T> {
         fn cmp(&self, other: &Self) -> Ordering {
-            other
-                .estimated
-                .partial_cmp(&self.estimated)
-                .unwrap_or(Ordering::Equal)
+            other.estimated.total_cmp(&self.estimated)
+        }
+    }
+    impl<T: Eq> PartialOrd for State<T> {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
         }
     }
 
@@ -265,21 +273,34 @@ fn reconstruct_path<T: Eq + Hash + Clone>(
     start: &T,
     goal: &T,
 ) -> Vec<T> {
-    let mut path = Vec::new();
+    let mut path = vec![goal.clone()];
     let mut current = goal.clone();
-    path.push(current.clone());
-    while let Some(Some(prev)) = came_from.get(&current) {
-        if *prev == *start {
-            path.push(start.clone());
-            path.reverse();
-            return path;
+    while current != *start {
+        match came_from.get(&current) {
+            Some(Some(prev)) => {
+                path.push(prev.clone());
+                current = prev.clone();
+            }
+            _ => break,
         }
-        path.push(prev.clone());
-        current = prev.clone();
     }
-    path.push(start.clone());
     path.reverse();
     path
+}
+
+/// Sum of edge costs along `path` (cheapest edge per hop).
+fn path_cost<T: Eq + Hash + Clone>(graph: &Graph<T>, path: &[T]) -> f64 {
+    path.windows(2)
+        .map(|w| {
+            graph
+                .edges
+                .iter()
+                .filter(|e| e.from == w[0] && e.to == w[1])
+                .map(|e| e.cost)
+                .reduce(f64::min)
+                .unwrap_or(0.0)
+        })
+        .sum()
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -367,6 +388,45 @@ mod tests {
         let g = build_test_graph();
         let result = a_star(&g, &"E", &"A", |_| 0.0);
         assert!(result.path.is_none());
+    }
+
+    #[test]
+    fn test_start_equals_goal() {
+        let g = build_test_graph();
+        for result in [bfs(&g, &"A", &"A"), dfs(&g, &"A", &"A")] {
+            assert_eq!(result.path, Some(vec!["A"]));
+            assert_eq!(result.cost, 0.0);
+        }
+        let result = a_star(&g, &"A", &"A", |_| 0.0);
+        assert_eq!(result.path, Some(vec!["A"]));
+        assert_eq!(result.cost, 0.0);
+    }
+
+    #[test]
+    fn test_bfs_reports_path_cost() {
+        let g = build_test_graph();
+        // BFS takes A->B->D (2 edges): 1.0 + 3.0 = 4.0
+        let result = bfs(&g, &"A", &"D");
+        assert_eq!(result.path, Some(vec!["A", "B", "D"]));
+        assert_eq!(result.cost, 4.0);
+    }
+
+    #[test]
+    fn test_dfs_cost_matches_path() {
+        let g = build_test_graph();
+        let result = dfs(&g, &"A", &"D");
+        let path = result.path.unwrap();
+        let mut expected = 0.0;
+        for w in path.windows(2) {
+            expected += g
+                .neighbors(&w[0])
+                .iter()
+                .filter(|(n, _)| n == &w[1])
+                .map(|(_, c)| *c)
+                .reduce(f64::min)
+                .unwrap();
+        }
+        assert_eq!(result.cost, expected);
     }
 
     #[test]

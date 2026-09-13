@@ -57,13 +57,11 @@ pub fn tokenize(input: &str) -> Vec<String> {
 /// assert!(tokens.iter().any(|t| t.contains("https://example.com/path")));
 /// ```
 pub fn tokenize_keep_uri(input: &str) -> Vec<String> {
-    let uri_delimiters: Vec<char> = vec![
-        ' ', '\t', '\n', '\r', ',', ';', '(', ')',
-    ];
-    let uri_discard: Vec<char> = vec![' ', '\t', '\n', '\r', ','];
+    const URI_DELIMITERS: &[char] = &[' ', '\t', '\n', '\r', ',', ';', '(', ')'];
+    const URI_DISCARD: &[char] = &[' ', '\t', '\n', '\r', ','];
     TokenizerBuilder::new()
-        .delimiters(&uri_delimiters)
-        .discard(&uri_discard)
+        .delimiters(URI_DELIMITERS)
+        .discard(URI_DISCARD)
         .tokenize(input)
 }
 
@@ -121,50 +119,46 @@ impl TokenizerBuilder {
     }
 
     /// Tokenize the input string with the configured delimiters.
+    ///
+    /// Delimiters in `discard` only split tokens; other delimiters are
+    /// also emitted as single-character tokens.
     pub fn tokenize(&self, input: &str) -> Vec<String> {
+        use std::collections::HashSet;
+        let delimiters: HashSet<char> = self.delimiters.iter().copied().collect();
+        let discard: HashSet<char> = self.discard.iter().copied().collect();
+        let trim = |token: &str| {
+            token
+                .trim_matches(|c: char| discard.contains(&c))
+                .to_string()
+        };
+
         let mut tokens = Vec::new();
         let mut current_token = String::new();
 
         for ch in input.chars() {
-            if self.delimiters.contains(&ch) {
-                // End of current token — flush if non-empty
-                let trimmed = self.trim_discard(&current_token);
+            if delimiters.contains(&ch) {
+                let trimmed = trim(&current_token);
                 if !trimmed.is_empty() {
                     tokens.push(trimmed);
                 }
                 current_token.clear();
-
-                // Some delimiters are kept as tokens (e.g., punctuation)
-                if !self.discard.contains(&ch) {
-                    let s = ch.to_string();
-                    if !s.is_empty() {
-                        tokens.push(s);
-                    }
+                if !discard.contains(&ch) {
+                    tokens.push(ch.to_string());
                 }
             } else {
                 current_token.push(ch);
             }
         }
 
-        // Flush any remaining token
-        let trimmed = self.trim_discard(&current_token);
+        let trimmed = trim(&current_token);
         if !trimmed.is_empty() {
             tokens.push(trimmed);
         }
 
-        // Filter out tokens that are only discard characters
         tokens
             .into_iter()
-            .filter(|t| !t.chars().all(|c| self.discard.contains(&c)))
-            .filter(|t| !t.is_empty())
+            .filter(|t| !t.chars().all(|c| discard.contains(&c)))
             .collect()
-    }
-
-    /// Trim discard characters from both ends of a token.
-    fn trim_discard(&self, token: &str) -> String {
-        token
-            .trim_matches(|c: char| self.discard.contains(&c))
-            .to_string()
     }
 }
 
@@ -231,12 +225,21 @@ mod tests {
     fn test_tokenize_keep_uri() {
         let tokens = tokenize_keep_uri("See https://example.com/path today");
         // URI should not be split on '/' or '.'
-        assert!(tokens.iter().any(|t| t.contains("https://example.com/path")));
+        assert!(tokens
+            .iter()
+            .any(|t| t.contains("https://example.com/path")));
     }
 
     #[test]
     fn test_unicode() {
         let tokens = tokenize("café résumé naïve");
         assert_eq!(tokens, vec!["café", "résumé", "naïve"]);
+    }
+
+    #[test]
+    fn test_consecutive_and_trailing_delimiters() {
+        assert_eq!(tokenize("hello,,,  world"), vec!["hello", "world"]);
+        assert_eq!(tokenize("hello..."), vec!["hello"]);
+        assert_eq!(tokenize(".,;:!?"), Vec::<String>::new());
     }
 }

@@ -26,7 +26,10 @@ fn main() {
     let expected = [0.0, 1.0, 1.0, 0.0];
     for (inp, exp) in inputs.iter().zip(expected.iter()) {
         let out = nn.recall(inp)[0];
-        println!("  {} XOR {} = {:.3} (expected {:.0})", inp[0] as u8, inp[1] as u8, out, exp);
+        println!(
+            "  {} XOR {} = {:.3} (expected {:.0})",
+            inp[0] as u8, inp[1] as u8, out, exp
+        );
     }
 
     // === AND Gate ===
@@ -48,8 +51,15 @@ fn main() {
     println!("\nResults:");
     for inp in &inputs {
         let out = nn.recall(inp)[0];
-        let exp = if inp[0] > 0.5 && inp[1] > 0.5 { 1.0 } else { 0.0 };
-        println!("  {} AND {} = {:.3} (expected {:.0})", inp[0] as u8, inp[1] as u8, out, exp);
+        let exp = if inp[0] > 0.5 && inp[1] > 0.5 {
+            1.0
+        } else {
+            0.0
+        };
+        println!(
+            "  {} AND {} = {:.3} (expected {:.0})",
+            inp[0] as u8, inp[1] as u8, out, exp
+        );
     }
 
     // === JSON serialization ===

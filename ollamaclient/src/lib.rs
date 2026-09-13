@@ -47,7 +47,15 @@ impl fmt::Display for OllamaError {
     }
 }
 
-impl std::error::Error for OllamaError {}
+impl std::error::Error for OllamaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            OllamaError::Http(e) => Some(e),
+            OllamaError::Json(e) => Some(e),
+            OllamaError::NoResponse(_) => None,
+        }
+    }
+}
 
 impl From<reqwest::Error> for OllamaError {
     fn from(err: reqwest::Error) -> Self {
@@ -102,7 +110,7 @@ struct ChatResponse {
 ///
 /// Configuration is read from environment variables with fallbacks:
 /// - `OLLAMA_HOST`: API host (default: `http://localhost:11434`)
-/// - `OLLAMA_MODEL`: Model name (default: `llama3.2`)
+/// - `OLLAMA_MODEL`: Model name (default: `qwen3.5:2b`)
 ///
 /// The `Default` trait provides a no-argument constructor.
 pub struct OllamaClient {
@@ -119,20 +127,16 @@ impl OllamaClient {
     ///
     /// Reads configuration from environment variables:
     /// - `OLLAMA_HOST` (default: `http://localhost:11434`)
-    /// - `OLLAMA_MODEL` (default: `llama3.2`)
+    /// - `OLLAMA_MODEL` (default: `qwen3.5:2b`)
     pub fn new() -> Self {
-        let host = std::env::var("OLLAMA_HOST")
-            .unwrap_or_else(|_| "http://localhost:11434".to_string());
-        let model = std::env::var("OLLAMA_MODEL")
-            .unwrap_or_else(|_| "qwen3.5:2b".to_string());
+        let host =
+            std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://localhost:11434".to_string());
+        let model = std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| "qwen3.5:2b".to_string());
 
         Self {
             host,
             model,
-            client: reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(120))
-                .build()
-                .expect("Failed to build HTTP client"),
+            client: Self::build_http_client(),
         }
     }
 
@@ -148,11 +152,20 @@ impl OllamaClient {
         Self {
             host: host.to_string(),
             model: model.to_string(),
-            client: reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(120))
-                .build()
-                .expect("Failed to build HTTP client"),
+            client: Self::build_http_client(),
         }
+    }
+
+    fn build_http_client() -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .expect("Failed to build HTTP client")
+    }
+
+    /// Chat endpoint URL, tolerating a trailing slash on the host.
+    fn chat_url(&self) -> String {
+        format!("{}/api/chat", self.host.trim_end_matches('/'))
     }
 
     /// Send a completion request to Ollama.
@@ -169,7 +182,6 @@ impl OllamaClient {
     /// let response = client.completions("Hello!").unwrap();
     /// ```
     pub fn completions(&self, prompt: &str) -> Result<String, OllamaError> {
-        eprintln!("Using model: {}", self.model);
         let request = ChatRequest {
             model: self.model.clone(),
             messages: vec![Message {
@@ -179,12 +191,12 @@ impl OllamaClient {
             stream: false,
         };
 
-        let url = format!("{}/api/chat", self.host);
         let response: ChatResponse = self
             .client
-            .post(&url)
+            .post(self.chat_url())
             .json(&request)
             .send()?
+            .error_for_status()?
             .json()?;
 
         response
@@ -203,9 +215,7 @@ impl OllamaClient {
         system_prompt: &str,
         user_prompt: &str,
     ) -> Result<String, OllamaError> {
-        let combined = format!(
-            "<system>\n{system_prompt}\n</system>\n\n{user_prompt}"
-        );
+        let combined = format!("<system>\n{system_prompt}\n</system>\n\n{user_prompt}");
         self.completions(&combined)
     }
 
@@ -237,8 +247,11 @@ mod tests {
     #[test]
     fn test_client_creation() {
         let client = OllamaClient::new();
-        assert!(client.host.contains("localhost") || client.host.contains("127.0.0.1")
-            || !client.host.is_empty());
+        assert!(
+            client.host.contains("localhost")
+                || client.host.contains("127.0.0.1")
+                || !client.host.is_empty()
+        );
         assert!(!client.model.is_empty());
     }
 
@@ -252,7 +265,21 @@ mod tests {
     fn test_client_with_host_and_model() {
         let client = OllamaClient::with_host_and_model("http://myhost:11434", "phi3");
         assert_eq!(client.host, "http://myhost:11434");
-        assert_eq!(client.model, "pqwen3.5:2b");
+        assert_eq!(client.model, "phi3");
+    }
+
+    #[test]
+    fn test_chat_url_trims_trailing_slash() {
+        let client = OllamaClient::with_host_and_model("http://myhost:11434/", "phi3");
+        assert_eq!(client.chat_url(), "http://myhost:11434/api/chat");
+        let client = OllamaClient::with_host_and_model("http://myhost:11434", "phi3");
+        assert_eq!(client.chat_url(), "http://myhost:11434/api/chat");
+    }
+
+    #[test]
+    fn test_error_source() {
+        use std::error::Error;
+        assert!(OllamaError::NoResponse("x".into()).source().is_none());
     }
 
     #[test]

@@ -4,9 +4,7 @@
 //! Run with: cargo test -p probability -- --nocapture
 
 use probability::bayes::BayesModel;
-use probability::correlation::{
-    correlation_matrix, mean, pearson_r, spearman_rho, std_dev,
-};
+use probability::correlation::{correlation_matrix, mean, pearson_r, spearman_rho, std_dev};
 use probability::frequentist::{
     chi_squared_test, confidence_interval_proportion, phi_approx, z_score, z_test_proportion,
 };
@@ -56,7 +54,10 @@ fn demo_medical_screening_bayes() {
 
     let p_disease = model.posterior("disease").unwrap();
     println!("Key insight: despite 99% sensitivity, a positive test");
-    println!("only yields about {:.1}% probability of disease because the", p_disease * 100.0);
+    println!(
+        "only yields about {:.1}% probability of disease because the",
+        p_disease * 100.0
+    );
     println!("disease is so rare (0.1% prevalence). This is exactly");
     println!("the kind of counter-intuitive result Bayes' Theorem reveals.\n");
 
@@ -74,9 +75,7 @@ fn demo_sequential_bayesian_updates() {
 
     let mut model = BayesModel::new(vec![("fair", 0.5), ("biased", 0.5)]).unwrap();
 
-    let observations = [
-        "H", "H", "T", "H", "H", "H", "H", "T", "H", "H",
-    ];
+    let observations = ["H", "H", "T", "H", "H", "H", "H", "T", "H", "H"];
 
     println!("Starting priors:");
     print!("{model}");
@@ -132,9 +131,12 @@ fn demo_three_hypotheses() {
     println!("  Machine A: 1%, Machine B: 5%, Machine C: 10%\n");
     println!("A widget is found to be DEFECTIVE. Which machine made it?\n");
 
-    let mut model =
-        BayesModel::new(vec![("machine_A", 0.50), ("machine_B", 0.30), ("machine_C", 0.20)])
-            .unwrap();
+    let mut model = BayesModel::new(vec![
+        ("machine_A", 0.50),
+        ("machine_B", 0.30),
+        ("machine_C", 0.20),
+    ])
+    .unwrap();
 
     println!("Prior probabilities:");
     print!("{model}");
@@ -194,7 +196,10 @@ fn demo_correlation_examples() {
     let r_quad = pearson_r(&xs_sym, &ys_quad).unwrap();
     println!("3. Quadratic relationship (y = x²):");
     println!("   Pearson r  = {:.6}", r_quad);
-    println!("   Spearman ρ = {:.6}", spearman_rho(&xs_sym, &ys_quad).unwrap());
+    println!(
+        "   Spearman ρ = {:.6}",
+        spearman_rho(&xs_sym, &ys_quad).unwrap()
+    );
     println!("   → Zero linear correlation despite a perfect relationship!");
     println!("   → Spearman captures monotonic portion only.\n");
 
@@ -242,9 +247,18 @@ fn demo_descriptive_stats() {
     println!("{}\n", "=".repeat(70));
 
     let data_sets: Vec<(&str, Vec<f64>)> = vec![
-        ("Exam scores", vec![72.0, 85.0, 90.0, 88.0, 76.0, 95.0, 80.0, 82.0, 70.0, 92.0]),
-        ("Daily temperatures (°F)", vec![68.0, 72.0, 75.0, 71.0, 69.0, 73.0, 74.0, 70.0]),
-        ("Reaction times (ms)", vec![250.0, 310.0, 280.0, 295.0, 305.0, 270.0, 290.0, 285.0]),
+        (
+            "Exam scores",
+            vec![72.0, 85.0, 90.0, 88.0, 76.0, 95.0, 80.0, 82.0, 70.0, 92.0],
+        ),
+        (
+            "Daily temperatures (°F)",
+            vec![68.0, 72.0, 75.0, 71.0, 69.0, 73.0, 74.0, 70.0],
+        ),
+        (
+            "Reaction times (ms)",
+            vec![250.0, 310.0, 280.0, 295.0, 305.0, 270.0, 290.0, 285.0],
+        ),
     ];
 
     for (name, data) in &data_sets {
@@ -274,13 +288,21 @@ fn demo_normal_cdf() {
 
     println!("  z      Φ(z)       1−Φ(z)");
     println!("  ─────  ─────────  ─────────");
-    for z_val in &[-3.0, -2.576, -2.0, -1.96, -1.0, 0.0, 1.0, 1.96, 2.0, 2.576, 3.0] {
+    for z_val in &[
+        -3.0, -2.576, -2.0, -1.96, -1.0, 0.0, 1.0, 1.96, 2.0, 2.576, 3.0,
+    ] {
         let cdf = phi_approx(*z_val);
         println!("  {:+6.3}  {:.7}  {:.7}", z_val, cdf, 1.0 - cdf);
     }
     println!();
-    println!("Notable: Φ(1.96) = {:.5} → 95% of data is within ±1.96σ", phi_approx(1.96));
-    println!("         Φ(2.576) = {:.5} → 99% of data is within ±2.576σ\n", phi_approx(2.576));
+    println!(
+        "Notable: Φ(1.96) = {:.5} → 95% of data is within ±1.96σ",
+        phi_approx(1.96)
+    );
+    println!(
+        "         Φ(2.576) = {:.5} → 99% of data is within ±2.576σ\n",
+        phi_approx(2.576)
+    );
 }
 
 #[test]
@@ -341,10 +363,7 @@ fn demo_z_test_coin_flip() {
             "FAIL TO REJECT H₀"
         };
         println!("{description}:");
-        println!(
-            "  {heads}/{flips} heads ({:.1}%)",
-            observed_rate * 100.0,
-        );
+        println!("  {heads}/{flips} heads ({:.1}%)", observed_rate * 100.0,);
         println!("  {result}");
         println!("  → {significant}\n");
     }
@@ -364,8 +383,12 @@ fn demo_chi_squared_die() {
     println!("  Face:     1     2     3     4     5     6");
     println!(
         "  Observed: {:5.0} {:5.0} {:5.0} {:5.0} {:5.0} {:5.0}",
-        observed_fair[0], observed_fair[1], observed_fair[2],
-        observed_fair[3], observed_fair[4], observed_fair[5]
+        observed_fair[0],
+        observed_fair[1],
+        observed_fair[2],
+        observed_fair[3],
+        observed_fair[4],
+        observed_fair[5]
     );
     println!(
         "  Expected: {:5.1} {:5.1} {:5.1} {:5.1} {:5.1} {:5.1}",
@@ -389,8 +412,12 @@ fn demo_chi_squared_die() {
     println!("  Face:     1     2     3     4     5     6");
     println!(
         "  Observed: {:5.0} {:5.0} {:5.0} {:5.0} {:5.0} {:5.0}",
-        observed_loaded[0], observed_loaded[1], observed_loaded[2],
-        observed_loaded[3], observed_loaded[4], observed_loaded[5]
+        observed_loaded[0],
+        observed_loaded[1],
+        observed_loaded[2],
+        observed_loaded[3],
+        observed_loaded[4],
+        observed_loaded[5]
     );
     println!("  {result2}");
     println!(
@@ -501,7 +528,10 @@ fn demo_medical_screening_frequentist() {
         "  Observed positive rate: {:.4}%",
         positives as f64 / nf * 100.0
     );
-    println!("  Hypothesised rate (prevalence): {:.4}%", prevalence * 100.0);
+    println!(
+        "  Hypothesised rate (prevalence): {:.4}%",
+        prevalence * 100.0
+    );
     println!("  {z_result}");
     println!();
     println!("  The positive rate far exceeds the disease prevalence");

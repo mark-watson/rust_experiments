@@ -60,12 +60,10 @@ fn tool_use_example() {
         messages.push(assistant_msg.clone());
 
         for call in tool_calls {
-            let args: serde_json::Value =
-                serde_json::from_str(&call.function.arguments).unwrap();
+            let args: serde_json::Value = serde_json::from_str(&call.function.arguments).unwrap();
             println!(
                 "Tool call: {}({})",
-                call.function.name,
-                call.function.arguments
+                call.function.name, call.function.arguments
             );
 
             // Stubbed weather data

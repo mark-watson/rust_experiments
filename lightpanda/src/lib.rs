@@ -68,7 +68,15 @@ impl fmt::Display for LightpandaError {
     }
 }
 
-impl std::error::Error for LightpandaError {}
+impl std::error::Error for LightpandaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            LightpandaError::Io(e) => Some(e),
+            LightpandaError::Utf8(e) => Some(e),
+            LightpandaError::ProcessFailed { .. } => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for LightpandaError {
     fn from(err: std::io::Error) -> Self {
@@ -87,9 +95,10 @@ impl From<FromUtf8Error> for LightpandaError {
 // ---------------------------------------------------------------------------
 
 /// Output format for the `--dump` flag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DumpFormat {
     /// Full rendered HTML (default).
+    #[default]
     Html,
     /// Page converted to Markdown (ideal for LLM input).
     Markdown,
@@ -133,18 +142,12 @@ impl std::str::FromStr for DumpFormat {
     }
 }
 
-impl Default for DumpFormat {
-    fn default() -> Self {
-        DumpFormat::Html
-    }
-}
-
 // ---------------------------------------------------------------------------
 // WaitUntil
 // ---------------------------------------------------------------------------
 
 /// Controls what event to wait for before dumping content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaitUntil {
     /// Wait for the `load` event.
     Load,
@@ -153,6 +156,7 @@ pub enum WaitUntil {
     /// Wait until the network is idle.
     NetworkIdle,
     /// Wait until fully done (default).
+    #[default]
     Done,
 }
 
@@ -173,9 +177,20 @@ impl fmt::Display for WaitUntil {
     }
 }
 
-impl Default for WaitUntil {
-    fn default() -> Self {
-        WaitUntil::Done
+impl std::str::FromStr for WaitUntil {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "load" => Ok(WaitUntil::Load),
+            "domcontentloaded" => Ok(WaitUntil::DomContentLoaded),
+            "networkidle" => Ok(WaitUntil::NetworkIdle),
+            "done" => Ok(WaitUntil::Done),
+            _ => Err(format!(
+                "Unknown wait-until event '{s}'. \
+                 Expected: load, domcontentloaded, networkidle, done"
+            )),
+        }
     }
 }
 
@@ -212,6 +227,22 @@ impl StripMode {
 impl fmt::Display for StripMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for StripMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "js" => Ok(StripMode::Js),
+            "css" => Ok(StripMode::Css),
+            "ui" => Ok(StripMode::Ui),
+            "full" => Ok(StripMode::Full),
+            _ => Err(format!(
+                "Unknown strip mode '{s}'. Expected: js, css, ui, full"
+            )),
+        }
     }
 }
 
@@ -374,8 +405,18 @@ impl Default for FetchOptions {
 /// Path to the lightpanda binary.
 ///
 /// Reads from `LIGHTPANDA_BINARY` env var, falling back to `"lightpanda"`.
+/// An empty value also falls back to the default (an empty path would fail
+/// obscurely inside `Command::new`).
 pub fn lightpanda_binary() -> String {
-    std::env::var("LIGHTPANDA_BINARY").unwrap_or_else(|_| "lightpanda".to_string())
+    lightpanda_binary_with(std::env::var("LIGHTPANDA_BINARY").ok())
+}
+
+/// Resolve the binary path from an explicit value, without touching the
+/// environment (unit-testable).
+fn lightpanda_binary_with(value: Option<String>) -> String {
+    value
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "lightpanda".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -428,8 +469,9 @@ pub fn fetch_url(url: &str, options: &FetchOptions) -> Result<String, Lightpanda
 
 /// Extract all `href` link strings from an HTML string.
 ///
-/// This is a simple parser that looks for `href="..."` patterns in `<a>` tags.
-/// For production use, consider an HTML parser like `scraper`.
+/// Handles `href="..."` and `href='...'` (case-insensitive attribute name,
+/// optional whitespace around `=`). For production use, consider an HTML
+/// parser like `scraper`.
 ///
 /// # Examples
 ///
@@ -439,23 +481,50 @@ pub fn fetch_url(url: &str, options: &FetchOptions) -> Result<String, Lightpanda
 /// assert_eq!(links, vec!["https://example.com"]);
 /// ```
 pub fn extract_links(html: &str) -> Vec<String> {
-    let marker = "href=\"";
+    let bytes = html.as_bytes();
     let mut links = Vec::new();
     let mut pos = 0;
-    let bytes = html.as_bytes();
 
-    while pos < bytes.len() {
-        if let Some(offset) = html[pos..].find(marker) {
-            let start = pos + offset + marker.len();
-            if let Some(end_offset) = html[start..].find('"') {
-                links.push(html[start..start + end_offset].to_string());
-                pos = start + end_offset + 1;
-            } else {
-                break;
-            }
-        } else {
+    while pos + 4 <= bytes.len() {
+        let start = match bytes[pos..]
+            .windows(4)
+            .position(|w| w.eq_ignore_ascii_case(b"href"))
+        {
+            Some(rel) => pos + rel,
+            None => break,
+        };
+        // Only treat it as an attribute when preceded by whitespace, '<', or '/'.
+        let attr_like =
+            start == 0 || matches!(bytes[start - 1], b' ' | b'\t' | b'\n' | b'\r' | b'<' | b'/');
+        let mut j = start + 4;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if !attr_like || j >= bytes.len() || bytes[j] != b'=' {
+            pos = start + 4;
+            continue;
+        }
+        j += 1;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || (bytes[j] != b'"' && bytes[j] != b'\'') {
+            pos = j;
+            continue;
+        }
+        let quote = bytes[j];
+        let value_start = j + 1;
+        let mut k = value_start;
+        while k < bytes.len() && bytes[k] != quote {
+            k += 1;
+        }
+        if k >= bytes.len() {
             break;
         }
+        if let Ok(link) = std::str::from_utf8(&bytes[value_start..k]) {
+            links.push(link.to_string());
+        }
+        pos = k + 1;
     }
 
     links
@@ -464,6 +533,8 @@ pub fn extract_links(html: &str) -> Vec<String> {
 /// Fetch a URL and extract all `href` links from the rendered HTML.
 ///
 /// Convenience function combining `fetch_url` + `extract_links`.
+/// Link extraction needs HTML: use [`DumpFormat::Html`] options here,
+/// since Markdown output contains no `href` attributes.
 ///
 /// # Examples
 ///
@@ -587,7 +658,10 @@ mod tests {
         assert_eq!(DumpFormat::Html.to_string(), "html");
         assert_eq!(DumpFormat::Markdown.to_string(), "markdown");
         assert_eq!(DumpFormat::SemanticTree.to_string(), "semantic_tree");
-        assert_eq!(DumpFormat::SemanticTreeText.to_string(), "semantic_tree_text");
+        assert_eq!(
+            DumpFormat::SemanticTreeText.to_string(),
+            "semantic_tree_text"
+        );
     }
 
     #[test]
@@ -601,10 +675,53 @@ mod tests {
     }
 
     #[test]
-    fn test_lightpanda_binary_default() {
-        // Clear env var to test default
-        std::env::remove_var("LIGHTPANDA_BINARY");
-        assert_eq!(lightpanda_binary(), "lightpanda");
+    fn test_lightpanda_binary_resolution() {
+        assert_eq!(lightpanda_binary_with(None), "lightpanda");
+        assert_eq!(lightpanda_binary_with(Some(String::new())), "lightpanda");
+        assert_eq!(
+            lightpanda_binary_with(Some("/opt/bin/lightpanda".to_string())),
+            "/opt/bin/lightpanda"
+        );
+    }
+
+    #[test]
+    fn test_wait_until_from_str() {
+        use std::str::FromStr;
+        assert_eq!(WaitUntil::from_str("load").unwrap(), WaitUntil::Load);
+        assert_eq!(
+            WaitUntil::from_str("domcontentloaded").unwrap(),
+            WaitUntil::DomContentLoaded
+        );
+        assert_eq!(
+            WaitUntil::from_str("networkidle").unwrap(),
+            WaitUntil::NetworkIdle
+        );
+        assert_eq!(WaitUntil::from_str("done").unwrap(), WaitUntil::Done);
+        assert!(WaitUntil::from_str("eventually").is_err());
+    }
+
+    #[test]
+    fn test_strip_mode_from_str() {
+        use std::str::FromStr;
+        assert_eq!(StripMode::from_str("js").unwrap(), StripMode::Js);
+        assert_eq!(StripMode::from_str("css").unwrap(), StripMode::Css);
+        assert_eq!(StripMode::from_str("ui").unwrap(), StripMode::Ui);
+        assert_eq!(StripMode::from_str("full").unwrap(), StripMode::Full);
+        assert_eq!(
+            StripMode::from_str(" js ").unwrap(),
+            StripMode::Js,
+            "surrounding whitespace is trimmed"
+        );
+        assert!(StripMode::from_str("everything").is_err());
+    }
+
+    #[test]
+    fn test_extract_links_quote_styles() {
+        let html = r#"<a href='/single'>s</a><a HREF="https://upper.example">u</a><a href = "https://spaced.example" >p</a>"#;
+        assert_eq!(
+            extract_links(html),
+            vec!["/single", "https://upper.example", "https://spaced.example"]
+        );
     }
 
     #[test]
@@ -643,7 +760,11 @@ mod tests {
         let result = fetch_url("https://example.com", &opts);
         match result {
             Ok(md) => {
-                println!("Markdown ({} bytes):\n{}", md.len(), &md[..md.len().min(500)]);
+                println!(
+                    "Markdown ({} bytes):\n{}",
+                    md.len(),
+                    &md[..md.len().min(500)]
+                );
                 assert!(!md.is_empty());
             }
             Err(e) => {

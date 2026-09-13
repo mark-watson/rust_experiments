@@ -1,4 +1,4 @@
-use graphsearch::{bfs, dfs, a_star, Graph};
+use graphsearch::{a_star, bfs, dfs, Graph};
 
 fn main() {
     // Build a sample graph:
@@ -40,9 +40,9 @@ fn main() {
         "A" => 2.0,
         "B" => 1.5,
         "C" => 2.5,
-        "D" => 0.0,  // goal
+        "D" => 0.0, // goal
         "E" => 0.5,
-        _   => 5.0,
+        _ => 5.0,
     };
     let result = a_star(&graph, &"A", &"D", heuristic);
     println!("A* from A to D:");

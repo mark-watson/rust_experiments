@@ -8,7 +8,7 @@ fn main() {
 
     println!("=== With system prompt ===");
     match client.completions_with_system(
-        "You are a helpful assistant twho provides concise quick answers.",
+        "You are a helpful assistant who provides concise quick answers.",
         "What is Rust?",
     ) {
         Ok(response) => println!("{response}\n"),

@@ -3,9 +3,9 @@
 //! Usage: place `names.txt` alongside the binary (or in the working dir)
 //! and run with `cargo run -p microgpt --release`.
 
+use microgpt::infer::run_inference;
 use microgpt::model::{init_model, ModelConfig};
 use microgpt::train::run_training;
-use microgpt::infer::run_inference;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -14,7 +14,11 @@ use rand::seq::SliceRandom;
 
 fn main() {
     // --- Load and shuffle the corpus ---
+    // Accept names.txt from the working directory (bare `cargo run` inside
+    // the crate dir) or fall back to the crate directory so that
+    // `cargo run -p microgpt` also works from the workspace root.
     let raw = fs::read_to_string("names.txt")
+        .or_else(|_| fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/names.txt")))
         .expect("Could not read names.txt — place it in the working directory");
     let mut docs: Vec<&str> = raw
         .lines()
@@ -45,7 +49,7 @@ fn main() {
         n_embd: 16,
         block_size: 16,
         n_head: 4,
-        head_dim: 4,  // n_embd / n_head
+        head_dim: 4, // n_embd / n_head
     };
 
     // --- Initialize model ---
@@ -62,8 +66,11 @@ fn main() {
         })
         .collect();
 
-    // --- Train ---
-    let steps = 1000;
+    // --- Train (override with MICROGPT_STEPS for quick smoke runs) ---
+    let steps: usize = std::env::var("MICROGPT_STEPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1000);
     run_training(&sd, &mut params, &token_docs, bos, &cfg, steps);
 
     // --- Generate new names ---

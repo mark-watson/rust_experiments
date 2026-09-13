@@ -8,8 +8,12 @@ fn main() {
     //   D(3) -- E(4) -- F(5)
     //
     let mut g = Graph::with_labels(vec![
-        "A".into(), "B".into(), "C".into(),
-        "D".into(), "E".into(), "F".into(),
+        "A".into(),
+        "B".into(),
+        "C".into(),
+        "D".into(),
+        "E".into(),
+        "F".into(),
     ]);
     g.add_edge(0, 1); // A -- B
     g.add_edge(1, 2); // B -- C

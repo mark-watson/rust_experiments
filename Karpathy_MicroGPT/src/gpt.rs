@@ -64,7 +64,11 @@ pub fn gpt(
     // 1. Token embedding + positional embedding
     let wte = &sd["wte"][tok_id];
     let wpe = &sd["wpe"][pos_id];
-    let mut x: Vec<Value> = wte.iter().zip(wpe.iter()).map(|(t, p)| vadd(t, p)).collect();
+    let mut x: Vec<Value> = wte
+        .iter()
+        .zip(wpe.iter())
+        .map(|(t, p)| vadd(t, p))
+        .collect();
 
     x = vrmsnorm(&x);
 
@@ -92,21 +96,18 @@ pub fn gpt(
             let q_h: Vec<Value> = q[hs..he].to_vec();
 
             // Collect cached keys/values for this head
-            let k_h: Vec<Vec<Value>> = keys[li]
-                .iter()
-                .map(|ki| ki[hs..he].to_vec())
-                .collect();
-            let v_h: Vec<Vec<Value>> = vals[li]
-                .iter()
-                .map(|vi| vi[hs..he].to_vec())
-                .collect();
+            let k_h: Vec<Vec<Value>> = keys[li].iter().map(|ki| ki[hs..he].to_vec()).collect();
+            let v_h: Vec<Vec<Value>> = vals[li].iter().map(|vi| vi[hs..he].to_vec()).collect();
 
             // Attention weights: softmax(Q·K^T / sqrt(d_head))
             let scores: Vec<Value> = k_h
                 .iter()
                 .map(|kt| {
                     let dot = vsum(
-                        &q_h.iter().zip(kt.iter()).map(|(qi, ki)| vmul(qi, ki)).collect::<Vec<_>>(),
+                        &q_h.iter()
+                            .zip(kt.iter())
+                            .map(|(qi, ki)| vmul(qi, ki))
+                            .collect::<Vec<_>>(),
                     );
                     vdiv(&dot, &val(sqrt_hd))
                 })
@@ -141,4 +142,30 @@ pub fn gpt(
 
     // 3. Output logits
     vlinear(&x, &sd["lm_head"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(v: &[Value]) -> Vec<f32> {
+        v.iter().map(|x| x.borrow().data).collect()
+    }
+
+    #[test]
+    fn test_softmax_sums_to_one() {
+        let logits = vec![val(1.0), val(2.0), val(3.0)];
+        let probs = data(&vsoftmax(&logits));
+        let sum: f32 = probs.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-6);
+        assert!(probs[0] < probs[1] && probs[1] < probs[2]);
+    }
+
+    #[test]
+    fn test_softmax_uniform_for_equal_logits() {
+        let logits = vec![val(0.5), val(0.5), val(0.5), val(0.5)];
+        for p in data(&vsoftmax(&logits)) {
+            assert!((p - 0.25).abs() < 1e-6);
+        }
+    }
 }

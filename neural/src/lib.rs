@@ -112,6 +112,10 @@ impl NeuralNetwork {
     }
 
     /// Add a training example (input → expected output).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the example dimensions do not match the network.
     pub fn add_training_example(&mut self, inputs: &[f64], outputs: &[f64]) {
         assert_eq!(inputs.len(), self.num_inputs, "Input size mismatch");
         assert_eq!(outputs.len(), self.num_outputs, "Output size mismatch");
@@ -136,12 +140,42 @@ impl NeuralNetwork {
 
     /// Run the network forward on the given inputs.
     ///
-    /// Returns the output layer values.
+    /// Returns the output layer values. Takes `&mut self` because the
+    /// activation buffers are reused; use [`NeuralNetwork::predict`] for a
+    /// side-effect-free version.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the input length does not match the network.
     pub fn recall(&mut self, input: &[f64]) -> Vec<f64> {
         assert_eq!(input.len(), self.num_inputs);
         self.inputs = input.to_vec();
         self.forward_pass();
         self.outputs.clone()
+    }
+
+    /// Side-effect-free forward pass on shared input.
+    ///
+    /// Computes the same values as [`NeuralNetwork::recall`] without
+    /// touching the cached activation buffers.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the input length does not match the network.
+    pub fn predict(&self, input: &[f64]) -> Vec<f64> {
+        assert_eq!(input.len(), self.num_inputs);
+        let hidden: Vec<f64> = (0..self.num_hidden)
+            .map(|h| sigmoid((0..self.num_inputs).map(|i| input[i] * self.w1[i][h]).sum()))
+            .collect();
+        (0..self.num_outputs)
+            .map(|o| {
+                sigmoid(
+                    (0..self.num_hidden)
+                        .map(|h| hidden[h] * self.w2[h][o])
+                        .sum(),
+                )
+            })
+            .collect()
     }
 
     /// Perform a forward pass through the network.
@@ -181,50 +215,50 @@ impl NeuralNetwork {
         self.current_example = (self.current_example + 1) % self.input_training.len();
 
         // Set inputs
-        self.inputs = self.input_training[example].clone();
+        self.inputs.clone_from(&self.input_training[example]);
         let expected = self.output_training[example].clone();
 
         // Forward pass
         self.forward_pass();
 
-        // Calculate output errors
-        // Note: outputs[o] is already post-sigmoid from forward_pass,
+        // Activated hidden values, computed once and reused below.
+        // Note: `self.hidden` is pre-sigmoid, `self.outputs` is post-sigmoid.
+        let hidden_act: Vec<f64> = self.hidden.iter().map(|&h| sigmoid(h)).collect();
+
+        // Calculate output errors; outputs[o] is already post-sigmoid,
         // so the derivative is output*(1-output) directly
         let mut output_errors = vec![0.0; self.num_outputs];
-        for o in 0..self.num_outputs {
-            output_errors[o] =
-                (expected[o] - self.outputs[o]) * self.outputs[o] * (1.0 - self.outputs[o]);
+        for (o, err) in output_errors.iter_mut().enumerate() {
+            *err = (expected[o] - self.outputs[o]) * self.outputs[o] * (1.0 - self.outputs[o]);
         }
 
         // Calculate hidden errors (backpropagate)
-        // hidden[h] is pre-sigmoid, so we apply sigmoid for the derivative
         let mut hidden_errors = vec![0.0; self.num_hidden];
-        for h in 0..self.num_hidden {
-            let sh = sigmoid(self.hidden[h]);
-            for o in 0..self.num_outputs {
-                hidden_errors[h] += output_errors[o] * self.w2[h][o];
+        for (h, herr) in hidden_errors.iter_mut().enumerate() {
+            for (o, err) in output_errors.iter().enumerate() {
+                *herr += err * self.w2[h][o];
             }
-            hidden_errors[h] *= sh * (1.0 - sh);
+            *herr *= sigmoid_prime(self.hidden[h]);
         }
 
-        // Update hidden → output weights (use sigmoid of hidden activation)
-        for o in 0..self.num_outputs {
-            for h in 0..self.num_hidden {
-                self.w2[h][o] += self.learning_rate * output_errors[o] * sigmoid(self.hidden[h]);
+        // Update hidden → output weights
+        for (o, err) in output_errors.iter().enumerate() {
+            for (h, act) in hidden_act.iter().enumerate() {
+                self.w2[h][o] += self.learning_rate * err * act;
             }
         }
 
         // Update input → hidden weights
-        for h in 0..self.num_hidden {
-            for i in 0..self.num_inputs {
-                self.w1[i][h] += self.learning_rate * hidden_errors[h] * self.inputs[i];
+        for (h, herr) in hidden_errors.iter().enumerate() {
+            for (i, input) in self.inputs.iter().enumerate() {
+                self.w1[i][h] += self.learning_rate * herr * input;
             }
         }
 
         // Calculate total error
         let mut error = 0.0;
-        for o in 0..self.num_outputs {
-            error += (expected[o] - self.outputs[o]).abs();
+        for (o, output) in self.outputs.iter().enumerate() {
+            error += (expected[o] - output).abs();
         }
         error
     }
@@ -241,9 +275,11 @@ impl NeuralNetwork {
     }
 
     /// Load a network from a JSON string.
+    ///
+    /// Skipped transient fields deserialize as empty, so the activation
+    /// buffers are resized here before the network is used.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let mut nn: Self = serde_json::from_str(json)?;
-        // Reinitialize transient fields
         nn.inputs = vec![0.0; nn.num_inputs];
         nn.hidden = vec![0.0; nn.num_hidden];
         nn.outputs = vec![0.0; nn.num_outputs];
@@ -260,11 +296,7 @@ fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// Derivative of sigmoid: σ(x) * (1 - σ(x))
-///
-/// Note: In the backprop implementation, we compute derivatives inline
-/// to correctly distinguish pre- vs post-sigmoid values.
-#[allow(dead_code)]
+/// Derivative of sigmoid at a pre-sigmoid value: σ(x) * (1 - σ(x))
 fn sigmoid_prime(x: f64) -> f64 {
     let s = sigmoid(x);
     s * (1.0 - s)
@@ -341,6 +373,32 @@ mod tests {
         assert_eq!(nn2.num_inputs, 2);
         assert_eq!(nn2.num_hidden, 4);
         assert_eq!(nn2.num_outputs, 1);
+    }
+
+    #[test]
+    fn test_predict_matches_recall() {
+        let mut nn = NeuralNetwork::new(2, 4, 1);
+        for input in [&[0.0, 0.0], &[0.5, 0.5], &[1.0, 1.0]] {
+            let a = nn.recall(input);
+            let b = nn.predict(input);
+            assert_eq!(a.len(), b.len());
+            for (x, y) in a.iter().zip(b.iter()) {
+                assert!((x - y).abs() < 1e-12, "{x} vs {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_serialized_network_recalls() {
+        let mut nn = NeuralNetwork::new(2, 4, 1);
+        let before = nn.recall(&[0.5, 0.25]);
+        let json = nn.to_json().unwrap();
+        let mut nn2 = NeuralNetwork::from_json(&json).unwrap();
+        let after = nn2.recall(&[0.5, 0.25]);
+        assert_eq!(before.len(), after.len());
+        for (x, y) in before.iter().zip(after.iter()) {
+            assert!((x - y).abs() < 1e-12, "{x} vs {y}");
+        }
     }
 
     #[test]

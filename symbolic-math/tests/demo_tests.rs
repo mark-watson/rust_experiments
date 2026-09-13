@@ -109,14 +109,7 @@ fn demo_polynomial_arithmetic() {
     println!("Building polynomial from: 3x² + 2x² - x + 4x - 5 + 3");
     let combined = Polynomial::new(
         &x,
-        vec![
-            (3.0, 2),
-            (2.0, 2),
-            (-1.0, 1),
-            (4.0, 1),
-            (-5.0, 0),
-            (3.0, 0),
-        ],
+        vec![(3.0, 2), (2.0, 2), (-1.0, 1), (4.0, 1), (-5.0, 0), (3.0, 0)],
     );
     println!("Result: {combined}  (automatically combined like terms)");
     println!();
@@ -131,9 +124,18 @@ fn demo_polynomial_evaluation_table() {
     let x = Variable::new("x");
 
     let polynomials: Vec<(&str, Polynomial)> = vec![
-        ("p(x) = x² - 4", Polynomial::new(&x, vec![(1.0, 2), (-4.0, 0)])),
-        ("q(x) = x³ - 6x² + 11x - 6", Polynomial::new(&x, vec![(1.0, 3), (-6.0, 2), (11.0, 1), (-6.0, 0)])),
-        ("r(x) = 2x⁴ - x² + 3", Polynomial::new(&x, vec![(2.0, 4), (-1.0, 2), (3.0, 0)])),
+        (
+            "p(x) = x² - 4",
+            Polynomial::new(&x, vec![(1.0, 2), (-4.0, 0)]),
+        ),
+        (
+            "q(x) = x³ - 6x² + 11x - 6",
+            Polynomial::new(&x, vec![(1.0, 3), (-6.0, 2), (11.0, 1), (-6.0, 0)]),
+        ),
+        (
+            "r(x) = 2x⁴ - x² + 3",
+            Polynomial::new(&x, vec![(2.0, 4), (-1.0, 2), (3.0, 0)]),
+        ),
     ];
 
     let values = [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0];
@@ -208,8 +210,14 @@ fn demo_differentiation_smoke_test() {
     println!("q'' (via n=2): {ddq}");
     println!();
 
-    println!("gradient_at(p, 0) = {}  (expected -1)", diff::gradient_at(&p, 0.0));
-    println!("gradient_at(p, 1) = {}  (expected 5)", diff::gradient_at(&p, 1.0));
+    println!(
+        "gradient_at(p, 0) = {}  (expected -1)",
+        diff::gradient_at(&p, 0.0)
+    );
+    println!(
+        "gradient_at(p, 1) = {}  (expected 5)",
+        diff::gradient_at(&p, 1.0)
+    );
     println!(
         "critical_point(p, 1/6) = {}  (expected true)",
         diff::critical_point_p(&p, 1.0 / 6.0, 1e-9)
@@ -235,10 +243,7 @@ fn demo_derivative_chain() {
     let x = Variable::new("x");
 
     // High-degree polynomial: x⁵ - 3x⁴ + 2x³ - 7x + 4
-    let p = Polynomial::new(
-        &x,
-        vec![(1.0, 5), (-3.0, 4), (2.0, 3), (-7.0, 1), (4.0, 0)],
-    );
+    let p = Polynomial::new(&x, vec![(1.0, 5), (-3.0, 4), (2.0, 3), (-7.0, 1), (4.0, 0)]);
 
     println!("Starting polynomial: {p}");
     println!("Degree: {:?}\n", p.degree());
@@ -250,7 +255,14 @@ fn demo_derivative_chain() {
             1 => "f'  ".to_string(),
             2 => "f'' ".to_string(),
             3 => "f'''".to_string(),
-            _ => format!("f{}", "(iv)".repeat(i as usize - 3).chars().take(4).collect::<String>()),
+            _ => format!(
+                "f{}",
+                "(iv)"
+                    .repeat(i as usize - 3)
+                    .chars()
+                    .take(4)
+                    .collect::<String>()
+            ),
         };
         let deg = current.degree().map_or("∅".to_string(), |d| d.to_string());
         if current.is_zero() {
@@ -345,11 +357,8 @@ fn demo_integration_smoke_test() {
     // Definite integrals
     let def_01 = integ::evaluate_definite(&p, &Bound::Numeric(0.0), &Bound::Numeric(1.0));
     let def_q_01 = integ::evaluate_definite(&q, &Bound::Numeric(0.0), &Bound::Numeric(1.0));
-    let def_pi = integ::evaluate_definite(
-        &p,
-        &Bound::Numeric(0.0),
-        &Bound::Symbolic(Constant::pi()),
-    );
+    let def_pi =
+        integ::evaluate_definite(&p, &Bound::Numeric(0.0), &Bound::Symbolic(Constant::pi()));
 
     println!("∫₀¹  p dx      : {def_01}  (expected 5.5)");
     println!("∫₀¹  q dx      : {def_q_01}  (expected 5.0)");
@@ -359,11 +368,8 @@ fn demo_integration_smoke_test() {
     // Display integral notation
     let indef_shell = integ::make_indefinite_integral(&p);
     let def_shell = integ::make_definite_integral(&p, Bound::Numeric(0.0), Bound::Numeric(1.0));
-    let pi_shell = integ::make_definite_integral(
-        &p,
-        Bound::Numeric(0.0),
-        Bound::Symbolic(Constant::pi()),
-    );
+    let pi_shell =
+        integ::make_definite_integral(&p, Bound::Numeric(0.0), Bound::Symbolic(Constant::pi()));
 
     println!("indef shell    : {indef_shell}");
     println!("def [0,1]      : {def_shell}");
@@ -387,7 +393,10 @@ fn demo_fundamental_theorem_of_calculus() {
 
     let polys: Vec<(&str, Polynomial)> = vec![
         ("x²", Polynomial::new(&x, vec![(1.0, 2)])),
-        ("3x³ - 2x + 1", Polynomial::new(&x, vec![(3.0, 3), (-2.0, 1), (1.0, 0)])),
+        (
+            "3x³ - 2x + 1",
+            Polynomial::new(&x, vec![(3.0, 3), (-2.0, 1), (1.0, 0)]),
+        ),
         ("x⁵ - x", Polynomial::new(&x, vec![(1.0, 5), (-1.0, 1)])),
         ("7", Polynomial::new(&x, vec![(7.0, 0)])),
     ];
@@ -438,9 +447,9 @@ fn demo_differentiation_integration_inverse() {
     println!("For any polynomial f(x), d/dx(∫ f(x) dx) = f(x).\n");
 
     let polys = vec![
-        Polynomial::new(&x, vec![(1.0, 0)]),             // 1
-        Polynomial::new(&x, vec![(1.0, 1)]),             // x
-        Polynomial::new(&x, vec![(1.0, 2)]),             // x²
+        Polynomial::new(&x, vec![(1.0, 0)]),                      // 1
+        Polynomial::new(&x, vec![(1.0, 1)]),                      // x
+        Polynomial::new(&x, vec![(1.0, 2)]),                      // x²
         Polynomial::new(&x, vec![(2.0, 3), (-1.0, 1), (4.0, 0)]), // 2x³ - x + 4
         Polynomial::new(&x, vec![(1.0, 5), (-3.0, 2), (7.0, 0)]), // x⁵ - 3x² + 7
     ];
@@ -639,13 +648,14 @@ fn demo_physics_kinematics() {
     // Verify: ∫₀ᵗ v(t) dt should equal s(t) - s(0)
     println!("Verification: ∫₀ᵗ v(t) dt = s(t) - s(0)");
     for time in &[1.0, 2.0, t_peak] {
-        let integral = integ::evaluate_definite(
-            &velocity,
-            &Bound::Numeric(0.0),
-            &Bound::Numeric(*time),
-        );
+        let integral =
+            integ::evaluate_definite(&velocity, &Bound::Numeric(0.0), &Bound::Numeric(*time));
         let displacement = position.evaluate(*time) - position.evaluate(0.0);
-        let match_str = if (integral - displacement).abs() < 1e-8 { "✓" } else { "✗" };
+        let match_str = if (integral - displacement).abs() < 1e-8 {
+            "✓"
+        } else {
+            "✗"
+        };
         println!("  t = {time:.4}: ∫v dt = {integral:.4}, s(t) = {displacement:.4}  {match_str}");
     }
     println!();

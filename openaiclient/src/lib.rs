@@ -36,7 +36,15 @@ impl fmt::Display for OpenAiError {
     }
 }
 
-impl std::error::Error for OpenAiError {}
+impl std::error::Error for OpenAiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            OpenAiError::Http(e) => Some(e),
+            OpenAiError::Json(e) => Some(e),
+            OpenAiError::Api(_) => None,
+        }
+    }
+}
 
 impl From<reqwest::Error> for OpenAiError {
     fn from(err: reqwest::Error) -> Self {
@@ -132,6 +140,7 @@ struct ChatRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct ChatResponse {
+    #[serde(default)]
     pub choices: Vec<ChatChoice>,
     #[serde(default)]
     pub error: Option<ApiError>,
@@ -161,10 +170,8 @@ pub struct OpenAiClient {
 impl OpenAiClient {
     /// Create a new client. Reads `OPENAI_API_KEY` from the environment.
     pub fn new() -> Self {
-        let api_key = std::env::var("OPENAI_API_KEY")
-            .unwrap_or_else(|_| "sk-no-key".to_string());
-        let model = std::env::var("OPENAI_MODEL")
-            .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+        let api_key = std::env::var("OPENAI_API_KEY").unwrap_or_else(|_| "sk-no-key".to_string());
+        let model = std::env::var("OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
         let base_url = std::env::var("OPENAI_BASE_URL")
             .unwrap_or_else(|_| "https://api.openai.com".to_string());
 
@@ -209,19 +216,7 @@ impl OpenAiClient {
         tools: Option<&[Tool]>,
     ) -> Result<String, OpenAiError> {
         let response = self.post_chat(messages, tools)?;
-        let content = response
-            .choices
-            .first()
-            .and_then(|c| c.message.as_ref())
-            .and_then(|m| m.content.as_deref())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-
-        if let Some(err) = response.error {
-            return Err(OpenAiError::Api(err.message));
-        }
-
-        Ok(content)
+        content_or_error(&response)
     }
 
     /// Low-level post to the chat endpoint, returning the full response
@@ -237,10 +232,13 @@ impl OpenAiClient {
             tools: tools.map(|t| t.to_vec()),
         };
 
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        let url = format!(
+            "{}/v1/chat/completions",
+            self.base_url.trim_end_matches('/')
+        );
         let response = self
             .client
-            .post(&url)
+            .post(url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&request)
             .send()?;
@@ -260,6 +258,23 @@ impl Default for OpenAiClient {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Extract the first choice's content, surfacing API errors first.
+///
+/// Split out from [`OpenAiClient::chat`] so the precedence is unit-testable
+/// without network access.
+fn content_or_error(response: &ChatResponse) -> Result<String, OpenAiError> {
+    if let Some(err) = &response.error {
+        return Err(OpenAiError::Api(err.message.clone()));
+    }
+    Ok(response
+        .choices
+        .first()
+        .and_then(|c| c.message.as_ref())
+        .and_then(|m| m.content.as_deref())
+        .unwrap_or_default()
+        .to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -359,9 +374,33 @@ mod tests {
         }"#;
         let resp: ChatResponse = serde_json::from_str(json).unwrap();
         let content = resp.choices[0]
-            .message.as_ref()
+            .message
+            .as_ref()
             .and_then(|m| m.content.as_deref());
         assert_eq!(content, Some("Hello!"));
+    }
+
+    #[test]
+    fn test_content_or_error_prefers_api_error() {
+        let resp: ChatResponse = serde_json::from_str(
+            r#"{"choices": [{"message": {"role": "assistant", "content": "Hi"}}],
+                "error": {"message": "quota exceeded"}}"#,
+        )
+        .unwrap();
+        let err = content_or_error(&resp).unwrap_err();
+        assert!(format!("{err}").contains("quota exceeded"));
+    }
+
+    #[test]
+    fn test_content_or_error_empty_choices() {
+        let resp: ChatResponse = serde_json::from_str(r#"{"error": null}"#).unwrap();
+        assert_eq!(content_or_error(&resp).unwrap(), "");
+    }
+
+    #[test]
+    fn test_error_source() {
+        use std::error::Error;
+        assert!(OpenAiError::Api("x".into()).source().is_none());
     }
 
     /// Integration test — requires OPENAI_API_KEY in environment.

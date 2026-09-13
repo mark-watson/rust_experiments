@@ -32,7 +32,10 @@ impl fmt::Display for CorrelationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CorrelationError::LengthMismatch { len_x, len_y } => {
-                write!(f, "Length mismatch: xs has {len_x} elements, ys has {len_y}")
+                write!(
+                    f,
+                    "Length mismatch: xs has {len_x} elements, ys has {len_y}"
+                )
             }
             CorrelationError::TooFewElements(n) => {
                 write!(f, "Need at least 2 elements, got {n}")
@@ -48,12 +51,22 @@ impl std::error::Error for CorrelationError {}
 // ---------------------------------------------------------------------------
 
 /// Arithmetic mean of a slice.
+///
+/// # Panics
+///
+/// Panics on an empty slice.
 pub fn mean(xs: &[f64]) -> f64 {
+    assert!(!xs.is_empty(), "mean of empty slice is undefined");
     xs.iter().sum::<f64>() / xs.len() as f64
 }
 
 /// Population standard deviation of a slice.
+///
+/// # Panics
+///
+/// Panics on an empty slice.
 pub fn std_dev(xs: &[f64]) -> f64 {
+    assert!(!xs.is_empty(), "std_dev of empty slice is undefined");
     let m = mean(xs);
     let variance = xs.iter().map(|x| (x - m).powi(2)).sum::<f64>() / xs.len() as f64;
     variance.sqrt()
@@ -73,7 +86,12 @@ fn rank_list(xs: &[f64]) -> Vec<f64> {
     let n = xs.len();
 
     // Create (value, original_index) pairs and sort by value.
-    let mut indexed: Vec<(f64, usize)> = xs.iter().copied().enumerate().map(|(i, x)| (x, i)).collect();
+    let mut indexed: Vec<(f64, usize)> = xs
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, x)| (x, i))
+        .collect();
     indexed.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut ranks = vec![0.0; n];
@@ -295,6 +313,17 @@ mod tests {
     }
 
     #[test]
+    #[should_panic]
+    fn test_mean_empty_rejected() {
+        mean(&[]);
+    }
+
+    #[test]
+    fn test_pearson_too_few_elements() {
+        assert!(pearson_r(&[1.0], &[2.0]).is_err());
+    }
+
+    #[test]
     fn test_pearson_length_mismatch() {
         assert!(pearson_r(&[1.0, 2.0], &[1.0]).is_err());
     }
@@ -309,14 +338,14 @@ mod tests {
 
     #[test]
     fn test_correlation_matrix() {
-        let data = vec![
-            ("a", vec![1.0, 2.0, 3.0]),
-            ("b", vec![2.0, 4.0, 6.0]),
-        ];
+        let data = vec![("a", vec![1.0, 2.0, 3.0]), ("b", vec![2.0, 4.0, 6.0])];
         let matrix = correlation_matrix(&data).unwrap();
         assert_eq!(matrix.len(), 4); // 2×2
-        // Diagonal should be 1.0
-        let aa = matrix.iter().find(|e| e.name_a == "a" && e.name_b == "a").unwrap();
+                                     // Diagonal should be 1.0
+        let aa = matrix
+            .iter()
+            .find(|e| e.name_a == "a" && e.name_b == "a")
+            .unwrap();
         assert!((aa.r - 1.0).abs() < 1e-10);
     }
 }

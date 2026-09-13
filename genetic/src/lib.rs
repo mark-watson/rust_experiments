@@ -135,6 +135,11 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
         mutation_fraction: f64,
         fitness_fn: F,
     ) -> Self {
+        assert!(num_genes >= 1, "need at least 1 gene, got {num_genes}");
+        assert!(
+            num_chromosomes >= 2,
+            "need at least 2 chromosomes, got {num_chromosomes}"
+        );
         let chromosomes: Vec<Chromosome> = (0..num_chromosomes)
             .map(|_| Chromosome::random(num_genes))
             .collect();
@@ -163,13 +168,17 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
         ga
     }
 
-    /// Run one generation: fitness → sort → crossover → mutation → deduplicate.
+    /// Run one generation: fitness → sort → crossover → mutation →
+    /// deduplicate → fitness → sort, so `best_fitness` and `best_genes`
+    /// describe the current population when `evolve` returns.
     pub fn evolve(&mut self) {
         self.calc_fitness();
         self.sort();
         self.do_crossovers();
         self.do_mutations();
         self.remove_duplicates();
+        self.calc_fitness();
+        self.sort();
     }
 
     /// Calculate fitness for all chromosomes.
@@ -187,6 +196,9 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
 
     /// Perform crossover operations.
     fn do_crossovers(&mut self) {
+        if self.num_genes < 2 || self.roulette_wheel.len() < 2 {
+            return;
+        }
         let mut rng = rand::rng();
         let num = (self.chromosomes.len() as f64 * self.crossover_fraction) as usize;
         let wheel_size = self.roulette_wheel.len();
@@ -197,8 +209,11 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
             let c1_idx = self.roulette_wheel[rng.random_range(1..wheel_size)];
             let c2_idx = self.roulette_wheel[rng.random_range(1..wheel_size)];
 
-            if c1_idx != c2_idx && c1_idx < self.chromosomes.len() && c2_idx < self.chromosomes.len() {
-                let locus = rng.random_range(1..self.num_genes.max(2) - 1);
+            if c1_idx != c2_idx
+                && c1_idx < self.chromosomes.len()
+                && c2_idx < self.chromosomes.len()
+            {
+                let locus = rng.random_range(1..self.num_genes);
 
                 // Build new genes from crossover
                 let new_genes: Vec<bool> = (0..self.num_genes)
@@ -220,6 +235,9 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
 
     /// Perform random mutations.
     fn do_mutations(&mut self) {
+        if self.chromosomes.len() < 2 || self.num_genes == 0 {
+            return;
+        }
         let mut rng = rand::rng();
         let num = (self.chromosomes.len() as f64 * self.mutation_fraction) as usize;
         let pop_size = self.chromosomes.len();
@@ -234,6 +252,9 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
 
     /// Remove duplicate chromosomes by mutating duplicates.
     fn remove_duplicates(&mut self) {
+        if self.num_genes == 0 {
+            return;
+        }
         let mut rng = rand::rng();
         let pop_size = self.chromosomes.len();
 
@@ -337,7 +358,7 @@ mod tests {
     #[test]
     fn test_ga_custom_fitness() {
         // Custom fitness: minimize distance from target bit pattern
-        let target = vec![true, false, true, false, true];
+        let target = [true, false, true, false, true];
         let ga = GeneticAlgorithm::new(5, 20, move |genes: &[bool]| {
             let matches = genes
                 .iter()
@@ -357,10 +378,33 @@ mod tests {
     }
 
     #[test]
+    fn test_fitness_fresh_after_evolve() {
+        let mut ga = GeneticAlgorithm::new(10, 20, onemax_fitness);
+        ga.evolve();
+        let expected = onemax_fitness(ga.best_genes());
+        assert_eq!(ga.best_fitness(), expected);
+    }
+
+    #[test]
+    fn test_small_population_and_genes() {
+        let mut ga = GeneticAlgorithm::new(2, 4, onemax_fitness);
+        for _ in 0..10 {
+            ga.evolve();
+        }
+        assert!(ga.best_fitness() >= 0.0);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_zero_population_rejected() {
+        let _ = GeneticAlgorithm::new(10, 0, onemax_fitness);
+    }
+
+    #[test]
     fn test_average_fitness() {
         let ga = GeneticAlgorithm::new(10, 20, onemax_fitness);
         let avg = ga.average_fitness();
         // Average should be between 0 and num_genes
-        assert!(avg >= 0.0 && avg <= 10.0);
+        assert!((0.0..=10.0).contains(&avg));
     }
 }

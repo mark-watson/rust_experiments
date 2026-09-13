@@ -67,20 +67,9 @@ pub fn differentiate_term(term: &Term) -> Option<Term> {
 /// assert_eq!(format!("{dp}"), "6x - 1");
 /// ```
 pub fn differentiate(poly: &Polynomial) -> Polynomial {
-    let new_terms: Vec<Term> = poly
-        .terms
-        .iter()
-        .filter_map(|t| differentiate_term(t))
-        .collect();
-
-    if new_terms.is_empty() {
-        Polynomial {
-            var_name: poly.var_name.clone(),
-            terms: Vec::new(),
-        }
-    } else {
-        Polynomial::from_terms(&poly.var_name, new_terms)
-    }
+    // `from_terms` already normalises the empty case to the zero polynomial.
+    let new_terms: Vec<Term> = poly.terms.iter().filter_map(differentiate_term).collect();
+    Polynomial::from_terms(&poly.var_name, new_terms)
 }
 
 // -------------------------------------------------------------------------

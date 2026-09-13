@@ -56,7 +56,15 @@ impl fmt::Display for SparqlError {
     }
 }
 
-impl std::error::Error for SparqlError {}
+impl std::error::Error for SparqlError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SparqlError::Http(e) => Some(e),
+            SparqlError::Json(e) => Some(e),
+            SparqlError::ParseError(_) => None,
+        }
+    }
+}
 
 /// # Rust Concept: `From` trait for `?` operator
 ///
@@ -93,11 +101,7 @@ pub type SparqlRow = HashMap<String, String>;
 /// ).unwrap();
 /// ```
 pub fn dbpedia_query(query: &str) -> Result<Vec<SparqlRow>, SparqlError> {
-    let encoded = urlencoding::encode(query);
-    let url = format!(
-        "https://dbpedia.org/sparql?query={encoded}&format=json"
-    );
-    execute_sparql_get(&url)
+    execute_sparql_get(&build_query_url("https://dbpedia.org/sparql", query))
 }
 
 /// Query the Wikidata SPARQL endpoint.
@@ -110,11 +114,10 @@ pub fn dbpedia_query(query: &str) -> Result<Vec<SparqlRow>, SparqlError> {
 /// ).unwrap();
 /// ```
 pub fn wikidata_query(query: &str) -> Result<Vec<SparqlRow>, SparqlError> {
-    let encoded = urlencoding::encode(query);
-    let url = format!(
-        "https://query.wikidata.org/bigdata/namespace/wdq/sparql?query={encoded}&format=json"
-    );
-    execute_sparql_get(&url)
+    execute_sparql_get(&build_query_url(
+        "https://query.wikidata.org/bigdata/namespace/wdq/sparql",
+        query,
+    ))
 }
 
 /// Query a custom SPARQL endpoint (e.g., local Fuseki/Stardog).
@@ -133,14 +136,33 @@ pub fn wikidata_query(query: &str) -> Result<Vec<SparqlRow>, SparqlError> {
 /// ).unwrap();
 /// ```
 pub fn custom_query(endpoint: &str, query: &str) -> Result<Vec<SparqlRow>, SparqlError> {
-    let encoded = urlencoding::encode(query);
-    let url = format!("{endpoint}?query={encoded}&format=json");
-    execute_sparql_get(&url)
+    execute_sparql_get(&build_query_url(endpoint, query))
 }
 
 // ---------------------------------------------------------------------------
 // Internal
 // ---------------------------------------------------------------------------
+
+/// Build a GET URL for a SPARQL endpoint, appending the encoded query.
+///
+/// Uses `&` instead of `?` when the endpoint already carries a query string.
+fn build_query_url(endpoint: &str, query: &str) -> String {
+    let encoded = urlencoding::encode(query);
+    let sep = if endpoint.contains('?') { '&' } else { '?' };
+    format!("{endpoint}{sep}query={encoded}&format=json")
+}
+
+/// Shared HTTP client: building one `Client` per request would throw away
+/// connection pooling on every call.
+fn http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .user_agent("RustSparqlClient/0.1")
+            .build()
+            .expect("failed to build HTTP client")
+    })
+}
 
 /// Execute a SPARQL GET request and parse the JSON response.
 ///
@@ -149,12 +171,7 @@ pub fn custom_query(endpoint: &str, query: &str) -> Result<Vec<SparqlRow>, Sparq
 /// `reqwest::blocking` provides a synchronous HTTP client.
 /// For async code, you'd use `reqwest::Client` with `tokio`.
 fn execute_sparql_get(url: &str) -> Result<Vec<SparqlRow>, SparqlError> {
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("RustSparqlClient/0.1")
-        .build()?;
-
-    let response = client.get(url).send()?;
-    let body = response.text()?;
+    let body = http_client().get(url).send()?.error_for_status()?.text()?;
     parse_sparql_json(&body)
 }
 
@@ -255,6 +272,33 @@ mod tests {
         assert!(format!("{err}").contains("test error"));
     }
 
+    #[test]
+    fn test_error_source() {
+        use std::error::Error;
+        let err = SparqlError::ParseError("boom".into());
+        assert!(err.source().is_none());
+        let json_err = serde_json::from_str::<serde_json::Value>("nope").unwrap_err();
+        let err = SparqlError::from(json_err);
+        assert!(err.source().is_some());
+    }
+
+    #[test]
+    fn test_build_query_url() {
+        let url = build_query_url(
+            "http://localhost:3030/ds/sparql",
+            "SELECT * WHERE { ?s ?p ?o }",
+        );
+        assert!(url.starts_with("http://localhost:3030/ds/sparql?query="));
+        assert!(url.ends_with("&format=json"));
+        assert!(!url.contains(' '));
+        // Endpoints that already carry a query string get `&`, not a second `?`
+        let url = build_query_url(
+            "http://host/sparql?default-graph-uri=X",
+            "SELECT * WHERE { ?s ?p ?o }",
+        );
+        assert!(url.contains("X&query="));
+    }
+
     /// Integration test — only runs when not in `--short` mode.
     /// Queries a real SPARQL endpoint.
     #[test]
@@ -262,7 +306,10 @@ mod tests {
     fn test_dbpedia_live_query() {
         let results = dbpedia_query("SELECT ?s ?p WHERE { ?s ?p \"Berlin\"@en } LIMIT 3")
             .expect("DBpedia query failed");
-        assert!(!results.is_empty(), "Should get at least one result from DBpedia");
+        assert!(
+            !results.is_empty(),
+            "Should get at least one result from DBpedia"
+        );
         println!("DBpedia results: {results:#?}");
     }
 
@@ -271,6 +318,9 @@ mod tests {
     fn test_wikidata_live_query() {
         let results = wikidata_query("SELECT ?s ?p WHERE { ?s ?p \"Bill Gates\"@en } LIMIT 3")
             .expect("Wikidata query failed");
-        assert!(!results.is_empty(), "Should get at least one result from Wikidata");
+        assert!(
+            !results.is_empty(),
+            "Should get at least one result from Wikidata"
+        );
     }
 }

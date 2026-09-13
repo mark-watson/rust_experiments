@@ -34,15 +34,15 @@ fn main() {
     println!("\n=== Target Pattern Problem ===\n");
 
     let target = vec![
-        true, false, true, true, false,
-        true, false, false, true, true,
+        true, false, true, true, false, true, false, false, true, true,
     ];
     let target_display: String = target.iter().map(|&b| if b { '1' } else { '0' }).collect();
     println!("Target pattern: {target_display}");
 
     let target_clone = target.clone();
     let mut ga = GeneticAlgorithm::new(10, 30, move |genes: &[bool]| {
-        genes.iter()
+        genes
+            .iter()
             .zip(target_clone.iter())
             .filter(|(&a, &b)| a == b)
             .count() as f64

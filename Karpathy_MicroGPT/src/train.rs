@@ -9,10 +9,10 @@ use crate::value::*;
 
 /// Adam optimizer hyperparameters.
 struct AdamConfig {
-    lr: f32,     // base learning rate
-    beta1: f32,  // first moment decay
-    beta2: f32,  // second moment decay
-    eps: f32,    // numerical stability
+    lr: f32,    // base learning rate
+    beta1: f32, // first moment decay
+    beta2: f32, // second moment decay
+    eps: f32,   // numerical stability
 }
 
 /// Train the model on `docs` for `steps` iterations.
@@ -34,9 +34,12 @@ pub fn run_training(
         eps: 1e-8,
     };
 
+    assert!(!docs.is_empty(), "need at least one training document");
+    assert!(!params.is_empty(), "need at least one parameter");
+
     let np = params.len();
-    let mut m = vec![0.0_f32; np];  // first moment estimates
-    let mut v = vec![0.0_f32; np];  // second moment estimates
+    let mut m = vec![0.0_f32; np]; // first moment estimates
+    let mut v = vec![0.0_f32; np]; // second moment estimates
 
     for step in 0..steps {
         let doc = &docs[step % docs.len()];

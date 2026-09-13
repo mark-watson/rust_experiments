@@ -10,6 +10,10 @@ use rand::Rng;
 
 /// Sample an index from a discrete probability distribution.
 fn random_choice(weights: &[f32]) -> usize {
+    assert!(
+        !weights.is_empty(),
+        "cannot sample from an empty distribution"
+    );
     let mut rng = rand::rng();
     let total: f32 = weights.iter().sum();
     let mut r: f32 = rng.random::<f32>() * total;
@@ -44,7 +48,10 @@ pub fn run_inference(
         for pos in 0..cfg.block_size {
             // Get logits and apply temperature scaling (no autograd needed)
             let logits = gpt(tok, pos, &mut keys, &mut vals, sd, cfg);
-            let scaled: Vec<f32> = logits.iter().map(|l| l.borrow().data / temperature).collect();
+            let scaled: Vec<f32> = logits
+                .iter()
+                .map(|l| l.borrow().data / temperature)
+                .collect();
 
             // Stable softmax in raw f32
             let mx = scaled.iter().cloned().fold(f32::NEG_INFINITY, f32::max);

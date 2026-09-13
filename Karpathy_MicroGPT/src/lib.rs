@@ -10,8 +10,8 @@
 //! - [`train`] — training loop with Adam optimizer
 //! - [`infer`] — temperature-scaled text generation
 
-pub mod value;
-pub mod model;
 pub mod gpt;
-pub mod train;
 pub mod infer;
+pub mod model;
+pub mod train;
+pub mod value;

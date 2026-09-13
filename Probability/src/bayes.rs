@@ -21,8 +21,10 @@ use std::fmt;
 /// Errors from Bayesian model operations.
 #[derive(Debug)]
 pub enum BayesError {
-    /// All priors are zero — cannot normalise.
+    /// No usable priors (empty input, or all zero) — cannot normalise.
     ZeroPriors,
+    /// A prior is negative, NaN, or infinite.
+    InvalidPrior(String),
     /// The marginal likelihood P(E) is zero — evidence is impossible.
     ZeroMarginal,
     /// Hypothesis not found in the model.
@@ -33,7 +35,13 @@ impl fmt::Display for BayesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BayesError::ZeroPriors => {
-                write!(f, "All priors are zero — cannot normalise")
+                write!(f, "No usable priors (empty or all zero) — cannot normalise")
+            }
+            BayesError::InvalidPrior(h) => {
+                write!(
+                    f,
+                    "Invalid prior for '{h}': must be finite and non-negative"
+                )
             }
             BayesError::ZeroMarginal => {
                 write!(
@@ -87,9 +95,22 @@ impl BayesModel {
     /// Create a Bayes model from a list of (hypothesis, prior) pairs.
     ///
     /// Priors are automatically normalised so they sum to 1.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BayesError::InvalidPrior`] for negative, NaN, or infinite
+    /// priors, and [`BayesError::ZeroPriors`] when there is nothing to
+    /// normalise (empty input or all-zero priors).
     pub fn new(priors: Vec<(&str, f64)>) -> Result<Self, BayesError> {
+        for (name, p) in &priors {
+            if !p.is_finite() || *p < 0.0 {
+                return Err(BayesError::InvalidPrior(name.to_string()));
+            }
+        }
         let total: f64 = priors.iter().map(|(_, p)| p).sum();
-        if total == 0.0 {
+        // Priors above are validated finite and non-negative, so the total
+        // can only be zero (empty or all-zero input), never NaN.
+        if total <= 0.0 {
             return Err(BayesError::ZeroPriors);
         }
         let entries = priors
@@ -123,7 +144,9 @@ impl BayesModel {
             .collect();
 
         let marginal: f64 = unnormalised.iter().map(|(_, p)| p).sum();
-        if marginal == 0.0 {
+        // Reject NaN explicitly: a NaN marginal would otherwise normalise
+        // every posterior to NaN instead of reporting impossible evidence.
+        if marginal.is_nan() || marginal <= 0.0 {
             return Err(BayesError::ZeroMarginal);
         }
 
@@ -189,6 +212,24 @@ mod tests {
     #[test]
     fn test_zero_priors() {
         assert!(BayesModel::new(vec![("a", 0.0), ("b", 0.0)]).is_err());
+    }
+
+    #[test]
+    fn test_empty_priors_rejected() {
+        assert!(BayesModel::new(vec![]).is_err());
+    }
+
+    #[test]
+    fn test_invalid_priors_rejected() {
+        assert!(BayesModel::new(vec![("a", -1.0), ("b", 2.0)]).is_err());
+        assert!(BayesModel::new(vec![("a", f64::NAN), ("b", 1.0)]).is_err());
+        assert!(BayesModel::new(vec![("a", f64::INFINITY)]).is_err());
+    }
+
+    #[test]
+    fn test_impossible_evidence_rejected() {
+        let mut model = BayesModel::new(vec![("a", 0.5), ("b", 0.5)]).unwrap();
+        assert!(model.update("impossible", |_, _| 0.0).is_err());
     }
 
     #[test]

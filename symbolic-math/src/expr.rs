@@ -367,7 +367,15 @@ impl Polynomial {
     }
 
     /// Add two polynomials.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the polynomials are in different variables.
     pub fn add(&self, other: &Polynomial) -> Polynomial {
+        assert_eq!(
+            self.var_name, other.var_name,
+            "cannot add polynomials in different variables"
+        );
         let mut all_terms = self.terms.clone();
         all_terms.extend(other.terms.iter().cloned());
         Polynomial::from_terms(&self.var_name, all_terms)
@@ -384,8 +392,16 @@ impl Polynomial {
         self.add(&other.negate())
     }
 
-    /// Multiply a polynomial by two polynomials.
+    /// Multiply two polynomials.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the polynomials are in different variables.
     pub fn multiply(&self, other: &Polynomial) -> Polynomial {
+        assert_eq!(
+            self.var_name, other.var_name,
+            "cannot multiply polynomials in different variables"
+        );
         let mut product_terms = Vec::new();
         for a in &self.terms {
             for b in &other.terms {
@@ -491,7 +507,11 @@ impl PartialEq for Polynomial {
     fn eq(&self, other: &Self) -> bool {
         self.var_name == other.var_name
             && self.terms.len() == other.terms.len()
-            && self.terms.iter().zip(other.terms.iter()).all(|(a, b)| a == b)
+            && self
+                .terms
+                .iter()
+                .zip(other.terms.iter())
+                .all(|(a, b)| a == b)
     }
 }
 
@@ -749,12 +769,18 @@ mod tests {
         let def = Integral::definite(p.clone(), Bound::Numeric(0.0), Bound::Numeric(1.0));
         assert_eq!(format!("{def}"), "∫[0,1](3x² - x + 5) dx");
 
-        let pi_int = Integral::definite(
-            p,
-            Bound::Numeric(0.0),
-            Bound::Symbolic(Constant::pi()),
-        );
+        let pi_int = Integral::definite(p, Bound::Numeric(0.0), Bound::Symbolic(Constant::pi()));
         assert_eq!(format!("{pi_int}"), "∫[0,π](3x² - x + 5) dx");
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_add_mixed_variables_rejected() {
+        let x = make_x();
+        let y = Variable::new("y");
+        let p = Polynomial::new(&x, vec![(1.0, 1)]);
+        let q = Polynomial::new(&y, vec![(1.0, 1)]);
+        let _ = &p + &q;
     }
 
     #[test]

@@ -47,7 +47,7 @@ EXAMPLES:
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
 
-    if args.is_empty() || args.contains(&"--help".to_string()) {
+    if args.is_empty() || args.iter().any(|a| a == "--help") {
         print!("{USAGE}");
         process::exit(if args.is_empty() { 1 } else { 0 });
     }
@@ -83,20 +83,13 @@ fn main() {
                     eprintln!("Error: --wait-until requires a value");
                     process::exit(1);
                 }
-                let event = match args[i].as_str() {
-                    "load" => WaitUntil::Load,
-                    "domcontentloaded" => WaitUntil::DomContentLoaded,
-                    "networkidle" => WaitUntil::NetworkIdle,
-                    "done" => WaitUntil::Done,
-                    other => {
-                        eprintln!(
-                            "Error: Unknown wait-until event '{other}'. \
-                             Expected: load, domcontentloaded, networkidle, done"
-                        );
+                match args[i].parse::<WaitUntil>() {
+                    Ok(event) => opts = opts.wait_until(event),
+                    Err(e) => {
+                        eprintln!("Error: {e}");
                         process::exit(1);
                     }
-                };
-                opts = opts.wait_until(event);
+                }
             }
             "--wait-ms" => {
                 i += 1;
@@ -120,20 +113,13 @@ fn main() {
                 }
                 let mut modes = Vec::new();
                 for part in args[i].split(',') {
-                    let mode = match part.trim() {
-                        "js" => StripMode::Js,
-                        "css" => StripMode::Css,
-                        "ui" => StripMode::Ui,
-                        "full" => StripMode::Full,
-                        other => {
-                            eprintln!(
-                                "Error: Unknown strip mode '{other}'. \
-                                 Expected: js, css, ui, full"
-                            );
+                    match part.parse::<StripMode>() {
+                        Ok(mode) => modes.push(mode),
+                        Err(e) => {
+                            eprintln!("Error: {e}");
                             process::exit(1);
                         }
-                    };
-                    modes.push(mode);
+                    }
                 }
                 opts = opts.strip_modes(modes);
             }

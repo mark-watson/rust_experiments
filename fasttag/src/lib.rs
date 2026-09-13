@@ -91,13 +91,12 @@ pub fn tag(words: &[&str]) -> Vec<String> {
     let mut last_tag = String::new();
 
     for (k, word) in words.iter().enumerate() {
-        let lcw = word.to_lowercase();
-
         // Lexicon lookup: try exact case first, then lowercase
-        let mut r = lexicon
-            .get(*word)
-            .or_else(|| lexicon.get(&lcw))
-            .cloned();
+        // (lowercase allocates, so only do it on a miss)
+        let mut r = lexicon.get(*word).cloned();
+        if r.is_none() {
+            r = lexicon.get(&word.to_lowercase()).cloned();
+        }
 
         // Bracket/paren handling
         if r.is_none() && matches!(*word, "(" | ")" | "[" | "]" | "{" | "}") {
@@ -120,10 +119,8 @@ pub fn tag(words: &[&str]) -> Vec<String> {
         }
 
         // Rule 3: Noun ending in "ed" → past participle VBN
-        if tag.starts_with('N') {
-            if word.ends_with("ed") && word.len() > 2 {
-                tag = "VBN".to_string();
-            }
+        if tag.starts_with('N') && word.ends_with("ed") && word.len() > 2 {
+            tag = "VBN".to_string();
         }
 
         // Rule 4: Word ending in "ly" → adverb RB
@@ -137,7 +134,7 @@ pub fn tag(words: &[&str]) -> Vec<String> {
         }
 
         // Rule 6: Noun preceded by "would" → verb VB
-        if tag.starts_with("NN") && k > 0 && words[k - 1].to_lowercase() == "would" {
+        if tag.starts_with("NN") && k > 0 && words[k - 1].eq_ignore_ascii_case("would") {
             tag = "VB".to_string();
         }
 
@@ -197,9 +194,7 @@ mod tests {
 
     #[test]
     fn test_sentence() {
-        let tags = tag(&[
-            "President", "Bush", "went", "to", "China",
-        ]);
+        let tags = tag(&["President", "Bush", "went", "to", "China"]);
         assert_eq!(tags.len(), 5);
         assert_eq!(tags[3], "TO"); // "to" should be tagged TO
     }
@@ -237,6 +232,30 @@ mod tests {
     fn test_number_detection() {
         let tags = tag(&["3.14"]);
         assert_eq!(tags[0], "CD");
+    }
+
+    #[test]
+    fn test_empty_input() {
+        assert!(tag(&[]).is_empty());
+        assert!(tag_string("").is_empty());
+    }
+
+    #[test]
+    fn test_case_insensitive_lookup() {
+        assert_eq!(tag(&["The"])[0], "DT");
+        assert_eq!(tag(&["THE"])[0], "DT");
+    }
+
+    #[test]
+    fn test_would_rule() {
+        assert_eq!(tag(&["would", "run"])[1], "VB");
+        assert_eq!(tag(&["Would", "run"])[1], "VB");
+    }
+
+    #[test]
+    fn test_brackets() {
+        assert_eq!(tag(&["("])[0], "(");
+        assert_eq!(tag(&["]"])[0], "]");
     }
 
     #[test]

@@ -42,6 +42,11 @@ pub fn val(d: f32) -> Value {
 
 /// Create a `Value` with recorded parent edges.
 fn val_with(d: f32, children: Vec<Value>, local_grads: Vec<f32>) -> Value {
+    debug_assert_eq!(
+        children.len(),
+        local_grads.len(),
+        "each child needs one local gradient"
+    );
     Rc::new(RefCell::new(ValueInner {
         data: d,
         grad: 0.0,
@@ -120,8 +125,7 @@ pub fn vdiv(a: &Value, b: &Value) -> Value {
 
 /// Sum a slice of Values into one Value.
 pub fn vsum(vs: &[Value]) -> Value {
-    vs.iter()
-        .fold(val(0.0), |acc, v| vadd(&acc, v))
+    vs.iter().fold(val(0.0), |acc, v| vadd(&acc, v))
 }
 
 // ---------------------------------------------------------------------------
@@ -130,21 +134,26 @@ pub fn vsum(vs: &[Value]) -> Value {
 
 /// Topologically sort the graph rooted at `root`, then propagate gradients
 /// from root back to all leaves.
+///
+/// Gradients accumulate (`+=`): calling `backward` twice on the same graph
+/// adds the second pass on top of the first. Reset `grad` to 0 between
+/// passes when that is not what you want. (The trainer rebuilds the graph
+/// every step, so it never reuses nodes.)
 pub fn backward(root: &Value) {
+    use std::collections::HashSet;
     // Build topological order via DFS (post-order).
     let mut topo: Vec<Value> = Vec::new();
-    let mut visited: Vec<*const RefCell<ValueInner>> = Vec::new();
+    let mut visited: HashSet<*const RefCell<ValueInner>> = HashSet::new();
 
     fn build(
         node: &Value,
-        visited: &mut Vec<*const RefCell<ValueInner>>,
+        visited: &mut HashSet<*const RefCell<ValueInner>>,
         topo: &mut Vec<Value>,
     ) {
         let ptr = Rc::as_ptr(node);
-        if visited.contains(&ptr) {
+        if !visited.insert(ptr) {
             return;
         }
-        visited.push(ptr);
         let children: Vec<Value> = node.borrow().children.clone();
         for child in &children {
             build(child, visited, topo);
@@ -190,5 +199,40 @@ mod tests {
         let y = vexp(&x);
         backward(&y);
         assert!((x.borrow().grad - 1.0_f32.exp()).abs() < 1e-5);
+    }
+
+    /// Shared nodes must accumulate gradients from every path:
+    /// y = x*x + x at x = 3 gives dy/dx = 2x + 1 = 7.
+    #[test]
+    fn test_grad_diamond_accumulates() {
+        let x = val(3.0);
+        let y = vadd(&vmul(&x, &x), &x);
+        backward(&y);
+        assert!((x.borrow().grad - 7.0).abs() < 1e-5);
+    }
+
+    /// d/dx((x - 1) / (x + 1)) at x = 3 equals 2/(x+1)^2 = 1/8.
+    #[test]
+    fn test_grad_sub_div() {
+        let x = val(3.0);
+        let y = vdiv(&vsub(&x, &val(1.0)), &vadd(&x, &val(1.0)));
+        backward(&y);
+        assert!((x.borrow().grad - 0.125).abs() < 1e-5);
+    }
+
+    /// d/dx(ln(x)) at x = 2 equals 1/2; d/dx(relu) gates on sign.
+    #[test]
+    fn test_grad_log_relu() {
+        let x = val(2.0);
+        backward(&vlog(&x));
+        assert!((x.borrow().grad - 0.5).abs() < 1e-5);
+
+        let pos = val(2.0);
+        backward(&vrelu(&pos));
+        assert!((pos.borrow().grad - 1.0).abs() < 1e-5);
+
+        let neg = val(-2.0);
+        backward(&vrelu(&neg));
+        assert!(neg.borrow().grad.abs() < 1e-5);
     }
 }

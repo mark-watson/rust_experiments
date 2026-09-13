@@ -91,6 +91,16 @@ pub struct Entities {
 }
 
 impl Entities {
+    /// Total number of recognized entity mentions across all categories.
+    pub fn len(&self) -> usize {
+        self.cities.len()
+            + self.companies.len()
+            + self.countries.len()
+            + self.people.len()
+            + self.products.len()
+            + self.universities.len()
+    }
+
     /// Check if any entities were found.
     pub fn is_empty(&self) -> bool {
         self.cities.is_empty()
@@ -117,9 +127,7 @@ fn load_data(map: &mut HashMap<String, Vec<EntityType>>, data: &str, entity_type
     for line in data.lines() {
         let name = line.trim();
         if !name.is_empty() {
-            map.entry(name.to_string())
-                .or_default()
-                .push(entity_type);
+            map.entry(name.to_string()).or_default().push(entity_type);
         }
     }
 }
@@ -195,15 +203,15 @@ pub fn entities_from_words(words: &[&str]) -> Entities {
 
 /// Add an entity name to the appropriate category vectors.
 fn add_entities(result: &mut Entities, name: &str, types: &[EntityType]) {
+    let owned = name.to_string();
     for entity_type in types {
-        let name = name.to_string();
         match entity_type {
-            EntityType::City => result.cities.push(name),
-            EntityType::Company => result.companies.push(name),
-            EntityType::Country => result.countries.push(name),
-            EntityType::Person => result.people.push(name),
-            EntityType::Product => result.products.push(name),
-            EntityType::University => result.universities.push(name),
+            EntityType::City => result.cities.push(owned.clone()),
+            EntityType::Company => result.companies.push(owned.clone()),
+            EntityType::Country => result.countries.push(owned.clone()),
+            EntityType::Person => result.people.push(owned.clone()),
+            EntityType::Product => result.products.push(owned.clone()),
+            EntityType::University => result.universities.push(owned.clone()),
         }
     }
 }
@@ -234,13 +242,12 @@ mod tests {
 
     #[test]
     fn test_person_recognition() {
-        let result = text_to_entities("Bill Clinton gave a speech");
-        // Check for any people found — exact match depends on data
-        let has_person = result.people.iter().any(|p| p.contains("Bill Clinton"))
-            || result.people.iter().any(|p| p.contains("Clinton"));
+        // "Hillary Rodham Clinton" is a 3-word entry in the people data,
+        // exercising the longest sliding window.
+        let result = text_to_entities("Hillary Rodham Clinton gave a speech");
         assert!(
-            has_person || !result.people.is_empty(),
-            "Should find person names. Got: {:?}",
+            result.people.iter().any(|p| p == "Hillary Rodham Clinton"),
+            "Should find 'Hillary Rodham Clinton'. Got: {:?}",
             result.people
         );
     }
@@ -266,8 +273,35 @@ mod tests {
 
     #[test]
     fn test_entity_type_display() {
-        assert_eq!(format!("{}", EntityType::City), "city");
-        assert_eq!(format!("{}", EntityType::Person), "person");
+        let cases = [
+            (EntityType::City, "city"),
+            (EntityType::Company, "company"),
+            (EntityType::Country, "country"),
+            (EntityType::Person, "person"),
+            (EntityType::Product, "product"),
+            (EntityType::University, "university"),
+        ];
+        for (entity_type, expected) in cases {
+            assert_eq!(format!("{entity_type}"), expected);
+        }
+    }
+
+    #[test]
+    fn test_entities_len_matches_is_empty() {
+        let empty = Entities::default();
+        assert_eq!(empty.len(), 0);
+        assert!(empty.is_empty());
+        let result = text_to_entities("I visited Japan last summer");
+        assert_eq!(
+            result.len(),
+            result.cities.len()
+                + result.companies.len()
+                + result.countries.len()
+                + result.people.len()
+                + result.products.len()
+                + result.universities.len()
+        );
+        assert!(!result.is_empty());
     }
 
     #[test]

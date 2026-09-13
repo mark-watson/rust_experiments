@@ -35,6 +35,9 @@ use std::io;
 /// assert_eq!(stringutils::replace_all("aaa", "a", "bb"), "bbbbbb");
 /// ```
 pub fn replace_all(s: &str, old: &str, new_str: &str) -> String {
+    if old.is_empty() {
+        return s.to_string();
+    }
     s.replace(old, new_str)
 }
 
@@ -45,7 +48,7 @@ pub fn replace_all(s: &str, old: &str, new_str: &str) -> String {
 /// # Errors
 ///
 /// Returns `io::Error` if the file cannot be read.
-pub fn file_to_string(path: &str) -> io::Result<String> {
+pub fn file_to_string(path: impl AsRef<std::path::Path>) -> io::Result<String> {
     fs::read_to_string(path)
 }
 
@@ -63,20 +66,19 @@ pub fn file_to_string(path: &str) -> io::Result<String> {
 /// assert_eq!(name, "en_wikipedia_org_wiki_Rust_programming_language");
 /// ```
 pub fn node_name_from_uri(uri: &str) -> String {
-    let mut result = uri.to_string();
-    // Strip protocol prefixes
-    for prefix in &["https://", "http://"] {
-        result = result.replace(prefix, "");
+    let stripped = uri
+        .strip_prefix("https://")
+        .or_else(|| uri.strip_prefix("http://"))
+        .unwrap_or(uri);
+    let mut out = String::with_capacity(stripped.len());
+    for c in stripped.chars() {
+        match c {
+            '/' | '.' | ' ' | '-' | '?' | '=' | '&' | '#' | ':' => out.push('_'),
+            '(' | ')' | '<' | '>' | '\'' | '"' => {}
+            _ => out.push(c),
+        }
     }
-    // Replace special characters with underscores
-    for ch in &["/", ".", " ", "-", "?", "="] {
-        result = result.replace(ch, "_");
-    }
-    // Remove characters that should be dropped entirely
-    for ch in &["(", ")", "<", ">", "'", "\""] {
-        result = result.replace(ch, "");
-    }
-    result
+    out
 }
 
 /// Check if `s` contains any of the given substrings.
@@ -102,20 +104,7 @@ pub fn contains_any(s: &str, candidates: &[&str]) -> bool {
 /// assert_eq!(stringutils::trim_punctuation("(test)"), "test");
 /// ```
 pub fn trim_punctuation(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let start = chars
-        .iter()
-        .position(|c| c.is_alphanumeric())
-        .unwrap_or(0);
-    let end = chars
-        .iter()
-        .rposition(|c| c.is_alphanumeric())
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    if start >= end {
-        return String::new();
-    }
-    chars[start..end].iter().collect()
+    s.trim_matches(|c: char| !c.is_alphanumeric()).to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -149,18 +138,14 @@ mod tests {
 
     #[test]
     fn test_file_to_string() {
-        let dir = tempfile::tempdir().unwrap_or_else(|_| {
-            // Fallback: use a temp file in the current directory
-            let path = std::env::temp_dir();
-            tempfile::TempDir::new_in(path).unwrap()
-        });
+        let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("test.txt");
         let content = "Hello, Rust!\nLine 2.";
         {
             let mut f = fs::File::create(&file_path).unwrap();
             f.write_all(content.as_bytes()).unwrap();
         }
-        let got = file_to_string(file_path.to_str().unwrap()).unwrap();
+        let got = file_to_string(&file_path).unwrap();
         assert_eq!(got, content);
     }
 
@@ -196,6 +181,18 @@ mod tests {
     #[test]
     fn test_contains_any_not_found() {
         assert!(!contains_any("hello world", &["xyz", "abc"]));
+    }
+
+    #[test]
+    fn test_replace_all_empty_pattern() {
+        assert_eq!(replace_all("hello", "", "x"), "hello");
+    }
+
+    #[test]
+    fn test_trim_punctuation_edge_cases() {
+        assert_eq!(trim_punctuation(""), "");
+        assert_eq!(trim_punctuation("..."), "");
+        assert_eq!(trim_punctuation("a"), "a");
     }
 
     #[test]

@@ -38,6 +38,6 @@
 //! println!("p'' = {ddp}");           // 6
 //! ```
 
-pub mod expr;
 pub mod diff;
+pub mod expr;
 pub mod integ;

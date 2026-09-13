@@ -247,14 +247,12 @@ pub fn default_categories() -> Vec<Category> {
 /// assert_eq!(scores[0].name, "economy");
 /// ```
 pub fn categorize(words: &[String], categories: &[Category]) -> Vec<CategoryScore> {
+    // Lowercase once up front instead of once per category.
+    let lowered: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let mut scores: Vec<CategoryScore> = categories
         .iter()
         .filter_map(|cat| {
-            let total: f64 = words
-                .iter()
-                .map(|w| w.to_lowercase())
-                .filter_map(|lw| cat.keywords.get(&lw))
-                .sum();
+            let total: f64 = lowered.iter().filter_map(|lw| cat.keywords.get(lw)).sum();
 
             if total > 0.01 {
                 Some(CategoryScore {
@@ -293,15 +291,21 @@ pub fn categorize(words: &[String], categories: &[Category]) -> Vec<CategoryScor
 /// `retain` filters a `Vec` in-place, keeping only elements matching
 /// the predicate. Combined with `sort_by`, this provides efficient
 /// filtering and ordering.
-pub fn summarize(words: &[String], categories: &[CategoryScore], all_categories: &[Category]) -> String {
+pub fn summarize(
+    words: &[String],
+    categories: &[CategoryScore],
+    all_categories: &[Category],
+) -> String {
     // Build combined keyword weight map from matched categories
+    let by_name: HashMap<&str, &Category> = all_categories
+        .iter()
+        .map(|cat| (cat.name.as_str(), cat))
+        .collect();
     let mut weight_map: HashMap<String, f64> = HashMap::new();
     for cs in categories {
-        for cat in all_categories {
-            if cat.name == cs.name {
-                for (word, weight) in &cat.keywords {
-                    *weight_map.entry(word.clone()).or_default() += weight * cs.score * 0.01;
-                }
+        if let Some(cat) = by_name.get(cs.name.as_str()) {
+            for (word, weight) in &cat.keywords {
+                *weight_map.entry(word.clone()).or_default() += weight * cs.score * 0.01;
             }
         }
     }
@@ -318,7 +322,7 @@ pub fn summarize(words: &[String], categories: &[CategoryScore], all_categories:
         }
         current_sentence.push(w.clone());
 
-        if w == "." || w == "!" || w == ";" {
+        if w == "." || w == "!" || w == "?" || w == ";" {
             let len = current_sentence.len();
             if len > 4 && len < 30 {
                 let sentence_score = score / (1 + len) as f64;
@@ -326,6 +330,7 @@ pub fn summarize(words: &[String], categories: &[CategoryScore], all_categories:
                     let mut text = current_sentence.join(" ");
                     text = text.replace(" .", ".");
                     text = text.replace(" !", "!");
+                    text = text.replace(" ?", "?");
                     text = text.replace(" ;", ";");
                     sentences.push(SentenceScore {
                         text,
@@ -377,7 +382,9 @@ mod tests {
 
     #[test]
     fn test_categorize_technology() {
-        let words = to_words("The new software algorithm uses machine learning and artificial intelligence");
+        let words = to_words(
+            "The new software algorithm uses machine learning and artificial intelligence",
+        );
         let cats = default_categories();
         let scores = categorize(&words, &cats);
         assert!(!scores.is_empty());
@@ -436,6 +443,27 @@ mod tests {
     fn test_default_categories_count() {
         let cats = default_categories();
         assert_eq!(cats.len(), 6);
+    }
+
+    #[test]
+    fn test_categorize_case_insensitive() {
+        let words = to_words("STOCK MARKET Debt ECONOMY");
+        let cats = default_categories();
+        let scores = categorize(&words, &cats);
+        assert!(!scores.is_empty());
+        assert_eq!(scores[0].name, "economy");
+    }
+
+    #[test]
+    fn test_summarize_question_terminator() {
+        let text = "The economy is struggling with debt and taxes ? \
+                     Unemployment is rising and the stock market is falling ?";
+        let words = to_words(text);
+        let cats = default_categories();
+        let scores = categorize(&words, &cats);
+        let summary = summarize(&words, &scores, &cats);
+        assert_ne!(summary, "<no summary>");
+        assert!(summary.contains('?'));
     }
 
     #[test]

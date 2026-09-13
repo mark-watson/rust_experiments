@@ -1,6 +1,6 @@
+use serde_json::json;
 use std::fs;
 use std::path::Path;
-use serde_json::json;
 use webkit_rust::WebKitApp;
 
 fn main() {
@@ -19,7 +19,7 @@ fn main() {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_file() && path.extension().map_or(false, |ext| ext == "md") {
+                if path.is_file() && path.extension().is_some_and(|ext| ext == "md") {
                     if let Some(p_str) = path.to_str() {
                         files.push(p_str.to_string());
                     }
@@ -33,7 +33,7 @@ fn main() {
             if let Ok(entries) = fs::read_dir("webkit-rust") {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if path.is_file() && path.extension().map_or(false, |ext| ext == "md") {
+                    if path.is_file() && path.extension().is_some_and(|ext| ext == "md") {
                         if let Some(p_str) = path.to_str() {
                             files.push(p_str.to_string());
                         }

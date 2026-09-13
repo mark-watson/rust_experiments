@@ -29,6 +29,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::io::{self, Write};
+use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Error type
@@ -60,7 +61,15 @@ impl fmt::Display for KbnError {
     }
 }
 
-impl std::error::Error for KbnError {}
+impl std::error::Error for KbnError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            KbnError::Http(e) => Some(e),
+            KbnError::Json(e) => Some(e),
+            KbnError::MissingApiKey | KbnError::NoContent(_) => None,
+        }
+    }
+}
 
 impl From<reqwest::Error> for KbnError {
     fn from(err: reqwest::Error) -> Self {
@@ -129,8 +138,14 @@ struct GeminiClient {
 impl GeminiClient {
     /// Create a new client, reading `GOOGLE_API_KEY` from the environment.
     fn new() -> Result<Self, KbnError> {
-        let api_key = std::env::var("GOOGLE_API_KEY").map_err(|_| KbnError::MissingApiKey)?;
+        let api_key = std::env::var("GOOGLE_API_KEY").unwrap_or_default();
+        Self::with_api_key(api_key)
+    }
 
+    /// Create a client from an explicit key (no environment access,
+    /// so it is unit-testable without mutating process state).
+    fn with_api_key(api_key: impl Into<String>) -> Result<Self, KbnError> {
+        let api_key = api_key.into();
         if api_key.is_empty() {
             return Err(KbnError::MissingApiKey);
         }
@@ -138,7 +153,9 @@ impl GeminiClient {
         Ok(Self {
             api_key,
             model: "gemini-2.5-flash".to_string(),
-            client: reqwest::blocking::Client::new(),
+            client: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .build()?,
         })
     }
 
@@ -166,6 +183,7 @@ impl GeminiClient {
             .header("Content-Type", "application/json")
             .json(&request_body)
             .send()?
+            .error_for_status()?
             .json()?;
 
         // Extract the text from the first candidate's content.
@@ -197,11 +215,15 @@ fn tokenize_string(input: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Extract valid integer indices from a user's space-separated input string.
+/// Extract valid entity numbers from a user's input string.
+///
+/// Entity lists shown to the user are 1-based, so `0` is dropped along
+/// with non-numeric tokens.
 fn parse_selection_indices(input: &str) -> Vec<usize> {
     tokenize_string(input)
         .iter()
         .filter_map(|token| token.parse::<usize>().ok())
+        .filter(|&n| n > 0)
         .collect()
 }
 
@@ -390,25 +412,30 @@ mod tests {
     }
 
     #[test]
-    fn test_gemini_client_missing_key() {
-        // Temporarily ensure the env var is unset for this test.
-        // This test is inherently fragile with parallel tests, but safe enough
-        // for a serial `cargo test` run.
-        let saved = std::env::var("GOOGLE_API_KEY").ok();
-        std::env::remove_var("GOOGLE_API_KEY");
+    fn test_parse_selection_drops_zero() {
+        // Displayed entity lists are 1-based; 0 is never valid.
+        assert_eq!(parse_selection_indices("0 2"), vec![2]);
+    }
 
-        let result = GeminiClient::new();
-        assert!(result.is_err());
-        if let Err(KbnError::MissingApiKey) = result {
-            // expected
-        } else {
-            panic!("Expected MissingApiKey error");
-        }
+    #[test]
+    fn test_client_rejects_empty_key() {
+        assert!(matches!(
+            GeminiClient::with_api_key(""),
+            Err(KbnError::MissingApiKey)
+        ));
+    }
 
-        // Restore
-        if let Some(key) = saved {
-            std::env::set_var("GOOGLE_API_KEY", key);
-        }
+    #[test]
+    fn test_client_accepts_key() {
+        let client = GeminiClient::with_api_key("test-key").unwrap();
+        assert_eq!(client.model, "gemini-2.5-flash");
+    }
+
+    #[test]
+    fn test_error_source() {
+        use std::error::Error;
+        assert!(KbnError::MissingApiKey.source().is_none());
+        assert!(KbnError::NoContent("x".into()).source().is_none());
     }
 
     #[test]

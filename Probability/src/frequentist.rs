@@ -41,13 +41,8 @@ pub fn phi_approx(z: f64) -> f64 {
     let t = 1.0 / (1.0 + p * az);
     let pdf = (-0.5 * az * az).exp() / (2.0 * std::f64::consts::PI).sqrt();
 
-    let cdf = 1.0
-        - pdf
-            * (b1 * t
-                + b2 * t.powi(2)
-                + b3 * t.powi(3)
-                + b4 * t.powi(4)
-                + b5 * t.powi(5));
+    let cdf =
+        1.0 - pdf * (b1 * t + b2 * t.powi(2) + b3 * t.powi(3) + b4 * t.powi(4) + b5 * t.powi(5));
 
     if z >= 0.0 {
         cdf
@@ -63,6 +58,7 @@ pub fn phi_approx(z: f64) -> f64 {
 /// Approximate the chi-squared CDF P(X ≤ x) with `df` degrees of freedom,
 /// using the Wilson–Hilferty normal approximation.
 pub fn chi_squared_cdf(x: f64, df: usize) -> f64 {
+    assert!(df > 0, "degrees of freedom must be positive");
     if x <= 0.0 {
         return 0.0;
     }
@@ -119,6 +115,15 @@ impl fmt::Display for ZTestResult {
 /// assert!(result.p_value > 0.05); // not significant
 /// ```
 pub fn z_test_proportion(successes: usize, n: usize, hypothesised_p: f64) -> ZTestResult {
+    assert!(n > 0, "sample size must be positive");
+    assert!(
+        successes <= n,
+        "successes ({successes}) cannot exceed n ({n})"
+    );
+    assert!(
+        hypothesised_p > 0.0 && hypothesised_p < 1.0,
+        "hypothesised_p must be in (0, 1)"
+    );
     let p0 = hypothesised_p;
     let nf = n as f64;
     let p_hat = successes as f64 / nf;
@@ -176,17 +181,16 @@ pub fn chi_squared_test(observed: &[f64], expected: &[f64]) -> ChiSquaredResult 
         expected.len(),
         "observed and expected must have the same length"
     );
+    assert!(
+        observed.len() >= 2,
+        "need at least 2 categories, got {}",
+        observed.len()
+    );
 
     let chi2: f64 = observed
         .iter()
         .zip(expected.iter())
-        .map(|(o, e)| {
-            if *e == 0.0 {
-                0.0
-            } else {
-                (o - e).powi(2) / e
-            }
-        })
+        .map(|(o, e)| if *e == 0.0 { 0.0 } else { (o - e).powi(2) / e })
         .sum();
 
     let df = observed.len() - 1;
@@ -233,11 +237,7 @@ impl fmt::Display for ConfidenceInterval {
 /// Uses a lookup table for common values and bisection fallback.
 fn z_critical(confidence: f64) -> f64 {
     // Common values hard-coded for accuracy.
-    let table = [
-        (0.90, 1.6449),
-        (0.95, 1.9600),
-        (0.99, 2.5758),
-    ];
+    let table = [(0.90, 1.6449), (0.95, 1.9600), (0.99, 2.5758)];
 
     for &(c, z) in &table {
         if (confidence - c).abs() < 1e-6 {
@@ -279,6 +279,15 @@ pub fn confidence_interval_proportion(
     n: usize,
     confidence: f64,
 ) -> ConfidenceInterval {
+    assert!(n > 0, "sample size must be positive");
+    assert!(
+        successes <= n,
+        "successes ({successes}) cannot exceed n ({n})"
+    );
+    assert!(
+        confidence > 0.0 && confidence < 1.0,
+        "confidence must be in (0, 1)"
+    );
     let nf = n as f64;
     let p = successes as f64 / nf;
     let z = z_critical(confidence);
@@ -368,6 +377,18 @@ mod tests {
     fn test_z_critical_known() {
         assert!((z_critical(0.95) - 1.96).abs() < 0.001);
         assert!((z_critical(0.99) - 2.5758).abs() < 0.001);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_chi_squared_single_category_rejected() {
+        chi_squared_test(&[10.0], &[10.0]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_z_test_empty_sample_rejected() {
+        z_test_proportion(0, 0, 0.5);
     }
 
     #[test]

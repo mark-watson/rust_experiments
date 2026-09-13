@@ -18,10 +18,18 @@
 
 #![cfg(target_os = "macos")]
 
+use serde_json::Value;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
-use serde_json::Value;
+
+/// Convert a Rust string for FFI, naming the argument in the panic message.
+///
+/// C strings cannot contain interior NUL bytes; failing loudly here beats
+/// truncating silently or panicking deep inside FFI with no context.
+fn to_cstring(s: &str, what: &str) -> CString {
+    CString::new(s).unwrap_or_else(|_| panic!("{what} must not contain NUL bytes"))
+}
 
 // ---------------------------------------------------------------------------
 // Native FFI Declarations
@@ -38,7 +46,9 @@ extern "C" {
     fn wkrst_eval_js(app: *mut c_void, js: *const c_char);
     fn wkrst_set_bridge_callback(
         app: *mut c_void,
-        callback: Option<unsafe extern "C" fn(*const c_char, *const c_char, *mut c_void) -> *const c_char>,
+        callback: Option<
+            unsafe extern "C" fn(*const c_char, *const c_char, *mut c_void) -> *const c_char,
+        >,
         userdata: *mut c_void,
     );
     fn wkrst_set_title(app: *mut c_void, title: *const c_char);
@@ -78,9 +88,12 @@ pub struct WebKitApp {
 impl WebKitApp {
     /// Creates a new Cocoa window with WebKit view, initial title, and dimensions.
     pub fn new(title: &str, width: i32, height: i32) -> Self {
-        let c_title = CString::new(title).unwrap();
+        let c_title = to_cstring(title, "window title");
         let handle = unsafe { wkrst_create(c_title.as_ptr(), width, height) };
-        assert!(!handle.is_null(), "Failed to create native Cocoa/WebKit app window");
+        assert!(
+            !handle.is_null(),
+            "Failed to create native Cocoa/WebKit app window"
+        );
 
         let mut app = Self {
             inner: Box::new(WebKitAppInner {
@@ -115,7 +128,7 @@ impl WebKitApp {
 
     /// Load raw HTML content directly into the web view.
     pub fn load_html(&self, html: &str) {
-        let c_html = CString::new(html).unwrap();
+        let c_html = to_cstring(html, "HTML content");
         unsafe {
             wkrst_load_html(self.inner.handle, c_html.as_ptr());
         }
@@ -123,7 +136,7 @@ impl WebKitApp {
 
     /// Navigate the web view to a URL (e.g. "https://example.com" or "file:///...").
     pub fn load_url(&self, url: &str) {
-        let c_url = CString::new(url).unwrap();
+        let c_url = to_cstring(url, "URL");
         unsafe {
             wkrst_load_url(self.inner.handle, c_url.as_ptr());
         }
@@ -131,7 +144,7 @@ impl WebKitApp {
 
     /// Load a local HTML file path relative to the current directory or absolute.
     pub fn load_file(&self, path: &str) {
-        let c_path = CString::new(path).unwrap();
+        let c_path = to_cstring(path, "file path");
         unsafe {
             wkrst_load_file(self.inner.handle, c_path.as_ptr());
         }
@@ -139,7 +152,7 @@ impl WebKitApp {
 
     /// Evaluate JavaScript code within the web view context (fire-and-forget).
     pub fn eval_js(&self, js: &str) {
-        let c_js = CString::new(js).unwrap();
+        let c_js = to_cstring(js, "JavaScript source");
         unsafe {
             wkrst_eval_js(self.inner.handle, c_js.as_ptr());
         }
@@ -147,7 +160,7 @@ impl WebKitApp {
 
     /// Change the window title dynamically.
     pub fn set_title(&self, title: &str) {
-        let c_title = CString::new(title).unwrap();
+        let c_title = to_cstring(title, "window title");
         unsafe {
             wkrst_set_title(self.inner.handle, c_title.as_ptr());
         }
@@ -177,7 +190,9 @@ impl WebKitApp {
     where
         F: Fn(Value) -> Value + 'static,
     {
-        self.inner.handlers.insert(command.to_string(), Box::new(handler));
+        self.inner
+            .handlers
+            .insert(command.to_string(), Box::new(handler));
     }
 }
 
@@ -190,7 +205,9 @@ unsafe extern "C" fn bridge_dispatch(
     payload: *const c_char,
     userdata: *mut c_void,
 ) -> *const c_char {
-    if userdata.is_null() {
+    // Any null pointer from the C side means "no answer possible".
+    // Dereferencing them would be undefined behaviour.
+    if userdata.is_null() || command.is_null() || payload.is_null() {
         return std::ptr::null();
     }
 
@@ -207,9 +224,8 @@ unsafe extern "C" fn bridge_dispatch(
     // Call registered handler
     let result_json = if let Some(handler) = inner.handlers.get(&cmd_str) {
         // Shield the C runloop against Rust panics
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            handler(payload_json)
-        }));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(payload_json)));
 
         match result {
             Ok(val) => val,
@@ -240,4 +256,90 @@ unsafe extern "C" fn bridge_dispatch(
     buf.add(len).write(0); // Null terminator
 
     buf as *const c_char
+}
+
+// ---------------------------------------------------------------------------
+// Tests (pure-Rust dispatcher logic; no window is created)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a dispatcher state without creating a native window.
+    fn test_inner() -> Box<WebKitAppInner> {
+        let mut inner = Box::new(WebKitAppInner {
+            handle: std::ptr::null_mut(),
+            handlers: HashMap::new(),
+        });
+        inner
+            .handlers
+            .insert("echo".to_string(), Box::new(|payload: Value| payload));
+        inner
+            .handlers
+            .insert("panics".to_string(), Box::new(|_: Value| panic!("boom")));
+        inner
+    }
+
+    /// Call the dispatcher and reclaim the malloc'd reply as a String.
+    /// Returns None for a null reply.
+    unsafe fn dispatch(inner: &mut WebKitAppInner, command: &str, payload: &str) -> Option<String> {
+        let inner_ptr = inner as *mut WebKitAppInner as *mut c_void;
+        let cmd = CString::new(command).unwrap();
+        let body = CString::new(payload).unwrap();
+        let ret = bridge_dispatch(cmd.as_ptr(), body.as_ptr(), inner_ptr);
+        if ret.is_null() {
+            return None;
+        }
+        let s = CStr::from_ptr(ret).to_string_lossy().into_owned();
+        libc::free(ret as *mut c_void);
+        Some(s)
+    }
+
+    #[test]
+    fn test_dispatch_echo() {
+        let mut inner = test_inner();
+        let reply = unsafe { dispatch(&mut inner, "echo", r#"{"a":1}"#) }.unwrap();
+        assert_eq!(reply, r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn test_dispatch_invalid_json_yields_null() {
+        let mut inner = test_inner();
+        let reply = unsafe { dispatch(&mut inner, "echo", "not json{{{") }.unwrap();
+        assert_eq!(reply, "null");
+    }
+
+    #[test]
+    fn test_dispatch_unknown_command() {
+        let mut inner = test_inner();
+        let reply = unsafe { dispatch(&mut inner, "nope", "{}") }.unwrap();
+        assert!(reply.contains("Unknown command"));
+    }
+
+    #[test]
+    fn test_dispatch_handler_panic_is_contained() {
+        let mut inner = test_inner();
+        let reply = unsafe { dispatch(&mut inner, "panics", "{}") }.unwrap();
+        assert!(reply.contains("panicked"));
+    }
+
+    #[test]
+    fn test_dispatch_null_pointers() {
+        let mut inner = test_inner();
+        let inner_ptr = &mut *inner as *mut WebKitAppInner as *mut c_void;
+        let cmd = CString::new("echo").unwrap();
+        let body = CString::new("{}").unwrap();
+        unsafe {
+            assert!(bridge_dispatch(cmd.as_ptr(), body.as_ptr(), std::ptr::null_mut()).is_null());
+            assert!(bridge_dispatch(std::ptr::null(), body.as_ptr(), inner_ptr).is_null());
+            assert!(bridge_dispatch(cmd.as_ptr(), std::ptr::null(), inner_ptr).is_null());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "NUL bytes")]
+    fn test_to_cstring_rejects_nul() {
+        let _ = to_cstring("a\0b", "test value");
+    }
 }

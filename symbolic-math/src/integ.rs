@@ -39,7 +39,10 @@ use crate::expr::{Bound, Integral, Polynomial, Term};
 /// assert_eq!(format!("{it}"), "x³");
 /// ```
 pub fn integrate_term(term: &Term) -> Term {
-    let new_exp = term.exponent + 1;
+    let new_exp = term
+        .exponent
+        .checked_add(1)
+        .expect("exponent overflow in integration");
     let new_coef = term.coefficient / new_exp as f64;
     Term {
         coefficient: new_coef,
@@ -69,14 +72,8 @@ pub fn integrate_term(term: &Term) -> Term {
 /// assert_eq!(format!("{ip}"), "x³ - 0.5x² + 5x");
 /// ```
 pub fn integrate(poly: &Polynomial) -> Polynomial {
-    if poly.is_zero() {
-        return Polynomial {
-            var_name: poly.var_name.clone(),
-            terms: Vec::new(),
-        };
-    }
-
-    let new_terms: Vec<Term> = poly.terms.iter().map(|t| integrate_term(t)).collect();
+    // `from_terms` already normalises the empty case to the zero polynomial.
+    let new_terms: Vec<Term> = poly.terms.iter().map(integrate_term).collect();
     Polynomial::from_terms(&poly.var_name, new_terms)
 }
 
@@ -212,11 +209,7 @@ mod tests {
         let p = Polynomial::new(&x, vec![(3.0, 2), (-1.0, 1), (5.0, 0)]);
         let pi = std::f64::consts::PI;
         let expected = pi.powi(3) - 0.5 * pi.powi(2) + 5.0 * pi;
-        let result = evaluate_definite(
-            &p,
-            &Bound::Numeric(0.0),
-            &Bound::Symbolic(Constant::pi()),
-        );
+        let result = evaluate_definite(&p, &Bound::Numeric(0.0), &Bound::Symbolic(Constant::pi()));
         assert!((result - expected).abs() < 1e-10);
     }
 
@@ -226,6 +219,16 @@ mod tests {
         let p = Polynomial::new(&x, vec![(6.0, 1), (2.0, 0)]);
         let iip = integrate_n(&p, 2);
         assert_eq!(format!("{iip}"), "x³ + x²");
+    }
+
+    #[test]
+    fn test_differentiate_integrate_roundtrip() {
+        use crate::diff::differentiate;
+        let x = make_x();
+        let p = Polynomial::new(&x, vec![(3.0, 2), (-1.0, 1), (5.0, 0)]);
+        // d/dx ∫p dx == p (up to the dropped constant of integration,
+        // which differentiation removes anyway)
+        assert_eq!(differentiate(&integrate(&p)), p);
     }
 
     #[test]

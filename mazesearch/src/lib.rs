@@ -8,7 +8,7 @@
 //! - **`VecDeque`**: Used as a queue for BFS
 //! - **`impl` blocks**: Separate implementation blocks for struct methods
 //! - **Generics via trait objects**: Different search strategies via `Box<dyn GraphSearch>`
-//! - **`Vec<Vec<bool>>`**: Adjacency matrix representation
+//! - **`Vec<Vec<usize>>`**: Adjacency list representation
 //! - **Ownership**: Graph owns its data, searches borrow it
 //!
 //! ## Example
@@ -70,14 +70,30 @@ impl Graph {
     }
 
     /// Add an undirected edge between nodes `a` and `b`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either index is out of bounds. Use [`Graph::try_add_edge`]
+    /// for a checked version.
     pub fn add_edge(&mut self, a: usize, b: usize) {
-        assert!(a < self.num_nodes && b < self.num_nodes, "Node index out of bounds");
+        self.try_add_edge(a, b).expect("Node index out of bounds");
+    }
+
+    /// Add an undirected edge, returning an error message on bad indices.
+    pub fn try_add_edge(&mut self, a: usize, b: usize) -> Result<(), String> {
+        if a >= self.num_nodes || b >= self.num_nodes {
+            return Err(format!(
+                "node index out of bounds: graph has {} nodes, got {a} and {b}",
+                self.num_nodes
+            ));
+        }
         if !self.adjacency[a].contains(&b) {
             self.adjacency[a].push(b);
         }
-        if !self.adjacency[b].contains(&a) {
+        if a != b && !self.adjacency[b].contains(&a) {
             self.adjacency[b].push(a);
         }
+        Ok(())
     }
 
     /// Get the neighbors of a node.
@@ -121,11 +137,14 @@ pub struct BreadthFirst;
 
 impl GraphSearch for BreadthFirst {
     fn find_path(&self, graph: &Graph, start: usize, goal: usize) -> Option<Vec<usize>> {
+        let n = graph.num_nodes;
+        if start >= n || goal >= n {
+            return None;
+        }
         if start == goal {
             return Some(vec![start]);
         }
 
-        let n = graph.num_nodes;
         let mut visited = vec![false; n];
         let mut predecessor: Vec<Option<usize>> = vec![None; n];
         let mut queue = VecDeque::new();
@@ -167,6 +186,9 @@ pub struct DepthFirst;
 
 impl GraphSearch for DepthFirst {
     fn find_path(&self, graph: &Graph, start: usize, goal: usize) -> Option<Vec<usize>> {
+        if start >= graph.num_nodes || goal >= graph.num_nodes {
+            return None;
+        }
         let mut visited = vec![false; graph.num_nodes];
         let mut path = Vec::new();
         if dfs_helper(graph, start, goal, &mut visited, &mut path) {
@@ -197,10 +219,8 @@ fn dfs_helper(
     }
 
     for &neighbor in graph.neighbors(current) {
-        if !visited[neighbor] {
-            if dfs_helper(graph, neighbor, goal, visited, path) {
-                return true;
-            }
+        if !visited[neighbor] && dfs_helper(graph, neighbor, goal, visited, path) {
+            return true;
         }
     }
 
@@ -334,9 +354,7 @@ mod tests {
 
     #[test]
     fn test_graph_with_labels() {
-        let g = Graph::with_labels(vec![
-            "A".into(), "B".into(), "C".into(),
-        ]);
+        let g = Graph::with_labels(vec!["A".into(), "B".into(), "C".into()]);
         assert_eq!(g.labels[0], "A");
         assert_eq!(g.num_nodes, 3);
     }
@@ -345,10 +363,8 @@ mod tests {
     fn test_trait_polymorphism() {
         // Demonstrate using the trait object pattern
         let g = sample_graph();
-        let strategies: Vec<Box<dyn GraphSearch>> = vec![
-            Box::new(BreadthFirst),
-            Box::new(DepthFirst),
-        ];
+        let strategies: Vec<Box<dyn GraphSearch>> =
+            vec![Box::new(BreadthFirst), Box::new(DepthFirst)];
         for strategy in &strategies {
             let path = strategy.find_path(&g, 0, 5);
             assert!(path.is_some(), "{} should find a path", strategy.name());
@@ -361,5 +377,34 @@ mod tests {
         let neighbors = g.neighbors(0);
         assert!(neighbors.contains(&1));
         assert!(neighbors.contains(&3));
+    }
+
+    #[test]
+    fn test_out_of_bounds_returns_none() {
+        let g = sample_graph();
+        assert_eq!(bfs(&g, 0, 99), None);
+        assert_eq!(bfs(&g, 99, 0), None);
+        assert_eq!(dfs(&g, 0, 99), None);
+        assert_eq!(dfs(&g, 99, 0), None);
+        let empty = Graph::new(0);
+        assert_eq!(bfs(&empty, 0, 0), None);
+        assert_eq!(dfs(&empty, 0, 0), None);
+    }
+
+    #[test]
+    fn test_duplicate_edge_not_duplicated() {
+        let mut g = Graph::new(2);
+        g.add_edge(0, 1);
+        g.add_edge(0, 1);
+        g.add_edge(1, 0);
+        assert_eq!(g.neighbors(0), &[1]);
+        assert_eq!(g.neighbors(1), &[0]);
+    }
+
+    #[test]
+    fn test_try_add_edge_error() {
+        let mut g = Graph::new(2);
+        assert!(g.try_add_edge(0, 1).is_ok());
+        assert!(g.try_add_edge(0, 5).is_err());
     }
 }
