@@ -1,8 +1,4 @@
-use categorize::{categorize, default_categories, summarize};
-
-fn to_words(s: &str) -> Vec<String> {
-    s.split_whitespace().map(String::from).collect()
-}
+use categorize::{categorize, default_categories, summarize, words_from_text};
 
 fn main() {
     let cats = default_categories();
@@ -20,7 +16,7 @@ fn main() {
     ];
 
     for text in &texts {
-        let words = to_words(text);
+        let words = words_from_text(text);
         let scores = categorize(&words, &cats);
         let top_categories: Vec<String> = scores
             .iter()
@@ -33,14 +29,14 @@ fn main() {
     // === Summarization ===
     println!("=== Summarization ===\n");
 
-    let article = "The economy is struggling . \
-                   Unemployment is rising and the stock market is falling . \
-                   Interest rate changes affect the market . \
-                   The weather is nice today . \
-                   Government spending on the budget continues to increase . \
-                   Consumer prices and inflation are rising steadily .";
+    let article = "The economy is struggling. \
+                   Unemployment is rising and the stock market is falling. \
+                   Interest rate changes affect the market. \
+                   The weather is nice today. \
+                   Government spending on the budget continues to increase. \
+                   Consumer prices and inflation are rising steadily.";
 
-    let words = to_words(article);
+    let words = words_from_text(article);
     let scores = categorize(&words, &cats);
     let summary = summarize(&words, &scores, &cats);
 

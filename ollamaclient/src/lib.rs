@@ -8,7 +8,7 @@
 //! - **`reqwest` HTTP POST**: Sending JSON request bodies
 //! - **`serde` derive**: Strongly-typed request/response structs
 //! - **`Result` chains**: Propagating errors with `?`
-//! - **Builder pattern**: `OllamaClient` configuration
+//! - **Multiple constructors**: `new`, `with_model`, `with_host_and_model`
 //! - **`Default` trait**: Sensible defaults for client configuration
 //!
 //! ## Example
@@ -40,11 +40,30 @@ pub enum OllamaError {
 impl fmt::Display for OllamaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OllamaError::Http(e) => write!(f, "HTTP error: {e}"),
+            OllamaError::Http(e) => {
+                write!(f, "HTTP error: ")?;
+                write_with_causes(f, e)
+            }
             OllamaError::Json(e) => write!(f, "JSON error: {e}"),
             OllamaError::NoResponse(msg) => write!(f, "No response: {msg}"),
         }
     }
+}
+
+/// Write `err` followed by each of its underlying causes, separated by
+/// `": "`.
+///
+/// `reqwest` errors are layered: the top-level message ("error sending
+/// request") rarely says *why*. The real cause ("connection refused", a TLS
+/// failure, ...) is found by following `source()` down the chain.
+fn write_with_causes(f: &mut fmt::Formatter<'_>, err: &dyn std::error::Error) -> fmt::Result {
+    write!(f, "{err}")?;
+    let mut cause = err.source();
+    while let Some(c) = cause {
+        write!(f, ": {c}")?;
+        cause = c.source();
+    }
+    Ok(())
 }
 
 impl std::error::Error for OllamaError {
@@ -247,11 +266,7 @@ mod tests {
     #[test]
     fn test_client_creation() {
         let client = OllamaClient::new();
-        assert!(
-            client.host.contains("localhost")
-                || client.host.contains("127.0.0.1")
-                || !client.host.is_empty()
-        );
+        assert!(!client.host.is_empty());
         assert!(!client.model.is_empty());
     }
 

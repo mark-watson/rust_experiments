@@ -14,7 +14,8 @@
 //!
 //! 1. Look up each word in a lexicon (loaded from TSV at compile time)
 //! 2. If not found, try lowercase
-//! 3. Apply 8 Brill-style transformation rules to correct tags
+//! 3. If still not found, default to "NN" (singular noun)
+//! 4. Apply 8 Brill-style transformation rules to correct tags
 //!
 //! ## Example
 //!
@@ -37,33 +38,52 @@ use std::sync::OnceLock;
 /// The data becomes part of the compiled binary.
 static LEXICON_DATA: &str = include_str!("../data/lexicon.tsv");
 
-/// Global lexicon: word → first POS tag.
+/// Global lexicon: word → first (most likely) POS tag.
 ///
 /// # Rust Concept: `OnceLock`
 ///
 /// `OnceLock` provides thread-safe, lazy one-time initialization.
 /// The lexicon is parsed once on first access and shared immutably.
-static LEXICON: OnceLock<HashMap<String, String>> = OnceLock::new();
+///
+/// Both keys and values are `&'static str` slices that point directly into
+/// `LEXICON_DATA`, so building the map copies no string data at all.
+static LEXICON: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 
 /// Get or initialize the lexicon HashMap.
-fn get_lexicon() -> &'static HashMap<String, String> {
+fn get_lexicon() -> &'static HashMap<&'static str, &'static str> {
     LEXICON.get_or_init(|| {
         let mut map = HashMap::new();
         for line in LEXICON_DATA.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            // Format: "word\tTAG1 TAG2 ..."
-            if let Some((word, tags)) = line.split_once('\t') {
-                // Store the first tag (primary POS)
+            // Format: "word<TAB>TAG1 TAG2 ..." -- the first tag is the most common.
+            if let Some((word, tags)) = line.trim().split_once('\t') {
                 if let Some(first_tag) = tags.split_whitespace().next() {
-                    map.insert(word.to_string(), first_tag.to_string());
+                    map.insert(word, first_tag);
                 }
             }
         }
         map
     })
+}
+
+/// Look up a word's tag: exact spelling first, then lowercase.
+///
+/// Returns `None` if the word is not in the lexicon.
+fn lookup(word: &str) -> Option<&'static str> {
+    let lexicon = get_lexicon();
+    // `copied()` turns `Option<&&str>` into `Option<&str>`.
+    // The lowercase lookup allocates a new String, so only do it on a miss.
+    lexicon
+        .get(word)
+        .or_else(|| lexicon.get(word.to_lowercase().as_str()))
+        .copied()
+}
+
+/// Bracket characters, which are tagged as themselves (e.g. "(" → "(").
+const BRACKETS: [&str; 6] = ["(", ")", "[", "]", "{", "}"];
+
+/// Does this word look like a number, e.g. "42", "3.14", or "1,000"?
+fn is_number(word: &str) -> bool {
+    word.chars().any(|c| c.is_ascii_digit()) && word.replace(',', "").parse::<f64>().is_ok()
 }
 
 /// Tag a slice of words with their part-of-speech tags.
@@ -84,72 +104,66 @@ fn get_lexicon() -> &'static HashMap<String, String> {
 /// assert_eq!(tags, vec!["DT", "NN", "VBD"]);
 /// ```
 pub fn tag(words: &[&str]) -> Vec<String> {
-    let lexicon = get_lexicon();
-    let len = words.len();
-    let mut tags: Vec<String> = Vec::with_capacity(len);
+    let mut tags: Vec<String> = Vec::with_capacity(words.len());
 
-    let mut last_tag = String::new();
+    // Tags are `&'static str`: they either come from the lexicon or are
+    // string literals like "NN", so we never need to allocate while
+    // applying the rules.
+    let mut previous_tag: &str = "";
 
     for (k, word) in words.iter().enumerate() {
-        // Lexicon lookup: try exact case first, then lowercase
-        // (lowercase allocates, so only do it on a miss)
-        let mut r = lexicon.get(*word).cloned();
-        if r.is_none() {
-            r = lexicon.get(&word.to_lowercase()).cloned();
-        }
+        let word: &str = word;
 
-        // Bracket/paren handling
-        if r.is_none() && matches!(*word, "(" | ")" | "[" | "]" | "{" | "}") {
-            r = Some(word.to_string());
-        }
-
-        // Default to "NN" if not found
-        let mut tag = r.unwrap_or_else(|| "NN".to_string());
+        // Look the word up; brackets are tagged as themselves; anything else
+        // unknown defaults to singular noun, the most common tag in English.
+        let mut tag: &str = lookup(word)
+            .or_else(|| BRACKETS.iter().find(|b| **b == word).copied())
+            .unwrap_or("NN");
 
         // --- Transformation Rules ---
 
-        // Rule 1: DT followed by VBD/VBP/VB → change verb to NN
-        if last_tag == "DT" && (tag == "VBD" || tag == "VBP" || tag == "VB") {
-            tag = "NN".to_string();
+        // Rule 1: DT followed by VBD/VBP/VB → change verb to NN ("the run")
+        if previous_tag == "DT" && matches!(tag, "VBD" | "VBP" | "VB") {
+            tag = "NN";
         }
 
-        // Rule 2: Number detection — word contains "." and len > 1
-        if word.contains('.') && word.len() > 1 {
-            tag = "CD".to_string();
+        // Rule 2: A "noun" that is really a number → CD ("3.14", "1,000")
+        if tag.starts_with('N') && is_number(word) {
+            tag = "CD";
         }
 
         // Rule 3: Noun ending in "ed" → past participle VBN
         if tag.starts_with('N') && word.ends_with("ed") && word.len() > 2 {
-            tag = "VBN".to_string();
+            tag = "VBN";
         }
 
-        // Rule 4: Word ending in "ly" → adverb RB
+        // Rule 4: Any word ending in "ly" → adverb RB ("quickly")
         if word.ends_with("ly") && word.len() > 2 {
-            tag = "RB".to_string();
+            tag = "RB";
         }
 
-        // Rule 5: Common noun ending in "al" → adverb RB
-        if (tag == "NN" || tag == "NNS") && word.ends_with("al") && word.len() > 2 {
-            tag = "RB".to_string();
+        // Rule 5: Common noun ending in "al" → adjective JJ ("tropical")
+        if matches!(tag, "NN" | "NNS") && word.ends_with("al") && word.len() > 2 {
+            tag = "JJ";
         }
 
-        // Rule 6: Noun preceded by "would" → verb VB
+        // Rule 6: Noun preceded by "would" → verb VB ("would run")
         if tag.starts_with("NN") && k > 0 && words[k - 1].eq_ignore_ascii_case("would") {
-            tag = "VB".to_string();
+            tag = "VB";
         }
 
-        // Rule 7: Singular noun ending in "s" → plural NNS
+        // Rule 7: Singular noun ending in "s" → plural NNS ("cats")
         if tag == "NN" && word.ends_with('s') && word.len() > 1 {
-            tag = "NNS".to_string();
+            tag = "NNS";
         }
 
-        // Rule 8: Noun ending in "ing" → gerund VBG
+        // Rule 8: Noun ending in "ing" → gerund VBG ("running")
         if tag.starts_with("NN") && word.ends_with("ing") && word.len() > 3 {
-            tag = "VBG".to_string();
+            tag = "VBG";
         }
 
-        last_tag = tag.clone();
-        tags.push(tag);
+        previous_tag = tag;
+        tags.push(tag.to_string());
     }
 
     tags
@@ -230,8 +244,25 @@ mod tests {
 
     #[test]
     fn test_number_detection() {
-        let tags = tag(&["3.14"]);
-        assert_eq!(tags[0], "CD");
+        assert_eq!(tag(&["3.14"])[0], "CD");
+        assert_eq!(tag(&["1,000"])[0], "CD");
+        // Abbreviations containing "." are not numbers.
+        assert_eq!(tag(&["U.S."])[0], "NNP");
+        assert_eq!(tag(&["Mr."])[0], "NNP");
+    }
+
+    #[test]
+    fn test_adjective_al_rule() {
+        // "geospatial" is not in the lexicon: NN by default, then rule 5 → JJ
+        assert_eq!(tag(&["geospatial"])[0], "JJ");
+    }
+
+    #[test]
+    fn test_common_lowercase_words() {
+        assert_eq!(
+            tag(&["a", "cat", "was", "here"]),
+            vec!["DT", "NN", "VBD", "RB"]
+        );
     }
 
     #[test]
@@ -263,6 +294,6 @@ mod tests {
         let lexicon = get_lexicon();
         assert!(!lexicon.is_empty(), "Lexicon should not be empty");
         // "the" is almost certainly in any English lexicon
-        assert!(lexicon.contains_key("the"), "Lexicon should contain 'the'");
+        assert_eq!(lexicon.get("the"), Some(&"DT"));
     }
 }

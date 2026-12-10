@@ -24,6 +24,7 @@ fn main() {
     let result = bfs(&graph, &"A", &"D");
     println!("BFS from A to D:");
     println!("  path:  {:?}", result.path);
+    println!("  cost:  {}", result.cost);
     println!("  visited {} nodes", result.visited_count);
     println!();
 
@@ -31,6 +32,7 @@ fn main() {
     let result = dfs(&graph, &"A", &"D");
     println!("DFS from A to D:");
     println!("  path:  {:?}", result.path);
+    println!("  cost:  {}", result.cost);
     println!("  visited {} nodes", result.visited_count);
     println!();
 

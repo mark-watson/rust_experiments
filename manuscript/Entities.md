@@ -38,7 +38,7 @@ static PRODUCTS_DATA: &str = include_str!("../data/names.products");
 static UNIVERSITIES_DATA: &str = include_str!("../data/names.universities");
 ```
 
-These files are plain text, one entity name per line. Adding "OpenAI" to the companies dictionary means editing `names.companies` and recompiling — no model retraining, no annotation, no GPU.
+These files are plain text, one entity name per line. Adding "OpenAI" to the companies dictionary means editing `names.companies` and recompiling — no model retraining, no annotation, no GPU. The flip side is that the dictionary is only as good as its data: when preparing this edition we found and removed scraping artifacts such as `155px` and a truncated `University of` entry, and added major countries (Germany, France, the United States, China, and others) that were missing. With dictionary-based NER, auditing the data files is part of the job.
 
 We represent entity types using a Rust enum, which becomes the type-safe vocabulary for all NER results in this crate:
 
@@ -83,6 +83,17 @@ pub struct Entities {
 }
 
 impl Entities {
+    /// Total number of recognized entity mentions across all categories.
+    pub fn len(&self) -> usize {
+        self.cities.len()
+            + self.companies.len()
+            + self.countries.len()
+            + self.people.len()
+            + self.products.len()
+            + self.universities.len()
+    }
+
+    /// Check if any entities were found.
     pub fn is_empty(&self) -> bool {
         self.cities.is_empty()
             && self.companies.is_empty()
@@ -94,127 +105,202 @@ impl Entities {
 }
 ```
 
-`#[derive(Default)]` generates a `Default` implementation that creates an `Entities` with all six `Vec` fields initialized to empty vectors. Callers can write `let result = Entities::default()` and then populate whichever fields they need. The `is_empty` method provides a convenient guard for the common case of checking whether any entities were found at all.
+`#[derive(Default)]` generates a `Default` implementation that creates an `Entities` with all six `Vec` fields initialized to empty vectors. Callers can write `let result = Entities::default()` and then populate whichever fields they need. The `is_empty` method provides a convenient guard for the common case of checking whether any entities were found at all, and `len` counts mentions across all six categories. (Clippy, Rust's linter, expects a type with a public `len` to also offer `is_empty`.)
 
 
 ## The Sliding Window NER Algorithm
 
 The central challenge in NER is multi-word entities. "San Francisco" is one entity, not two. "Bill Clinton" is one person, not a first name followed by an unrelated surname. "University of California" is one institution. If we only match individual tokens, we will miss all multi-word entities or — worse — partially match them and produce incorrect results.
 
-The standard solution is a **sliding window** that checks every possible span of words from the longest to the shortest. At each position, we try to match the longest window first. If a three-word phrase matches, we record it and conceptually advance past it. If not, we check the two-word window, then the one-word window. This greedy longest-match strategy avoids the most common errors in multi-word entity recognition.
+The standard solution is a **sliding window** that checks spans of words from the longest to the shortest. At each position, we try to match the longest window first — as long as the longest name in the dictionary, which is eight words. If a phrase matches, we record it and advance past all of its words. If not, we try the next shorter window, down to a single word. This greedy longest-match strategy avoids the most common errors in multi-word entity recognition: "New York City" is reported once, not also as "New York" and "York".
 
-Our entity dictionary is built once and stored in a `HashMap` that maps entity names (case-sensitive strings) to lists of entity types. A single name may appear in multiple dictionaries — "Apple" is both a company and a product. The `Entry` API populates this structure efficiently:
+Our entity dictionary is built once and stored in a `HashMap` that maps entity names (case-sensitive strings) to lists of entity types. A single name may appear in multiple dictionaries — "Apple" is both a company and a product. Alongside the map we store `max_words`, the length of the longest name, which tells the search how large a window to try.
+
+Text from real documents has punctuation attached to words: "Japan." at the end of a sentence, "(Google)" in parentheses. To make those match the dictionary, we *normalize* both sides the same way, stripping non-alphanumeric characters from the start and end of every word. Interior punctuation such as the `&` in "AT&T" is kept. The `Entry` API populates the map efficiently:
 
 ```rust
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-static ENTITY_MAP: OnceLock<HashMap<String, Vec<EntityType>>> = OnceLock::new();
-
-fn get_entity_map() -> &'static HashMap<String, Vec<EntityType>> {
-    ENTITY_MAP.get_or_init(|| {
-        let mut map = HashMap::new();
-        load_data(&mut map, CITIES_DATA, EntityType::City);
-        load_data(&mut map, COMPANIES_DATA, EntityType::Company);
-        load_data(&mut map, COUNTRIES_DATA, EntityType::Country);
-        load_data(&mut map, PEOPLE_DATA, EntityType::Person);
-        load_data(&mut map, PRODUCTS_DATA, EntityType::Product);
-        load_data(&mut map, UNIVERSITIES_DATA, EntityType::University);
-        map
-    })
+/// The entity dictionary built from the embedded name files.
+struct Dictionary {
+    /// Normalized name → list of entity types.
+    ///
+    /// A single name can belong to multiple categories (e.g., "Apple" could
+    /// be both a company and a product).
+    names: HashMap<String, Vec<EntityType>>,
+    /// Number of words in the longest name. This is the largest sliding
+    /// window we ever need to try.
+    max_words: usize,
 }
 
+static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
+
+/// Strip punctuation from the start and end of a word, so that
+/// `"Japan."` and `"(Google)"` become `"Japan"` and `"Google"`.
+///
+/// The same normalization is applied to both the dictionary names and the
+/// input text, so they always compare equal when they should.
+fn normalize_word(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// Normalize a multi-word phrase: normalize each word, drop words that were
+/// pure punctuation, and join the rest with single spaces.
+fn normalize_phrase(phrase: &str) -> String {
+    phrase
+        .split_whitespace()
+        .map(normalize_word)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<&str>>()
+        .join(" ")
+}
+
+/// Add every name in one embedded data file (one name per line) to the map.
 fn load_data(map: &mut HashMap<String, Vec<EntityType>>, data: &str, entity_type: EntityType) {
     for line in data.lines() {
-        let name = line.trim();
+        let name = normalize_phrase(line);
         if !name.is_empty() {
-            map.entry(name.to_string())
-                .or_default()
-                .push(entity_type);
+            // The `entry` API: get the existing Vec for this name, or insert
+            // an empty one -- all with a single hash lookup.
+            let types = map.entry(name).or_default();
+            // Some data files list the same name twice; record it only once.
+            if !types.contains(&entity_type) {
+                types.push(entity_type);
+            }
         }
     }
+}
+
+/// Get (building on first use) the global entity dictionary.
+fn dictionary() -> &'static Dictionary {
+    DICTIONARY.get_or_init(|| {
+        let mut names = HashMap::new();
+        load_data(&mut names, CITIES_DATA, EntityType::City);
+        load_data(&mut names, COMPANIES_DATA, EntityType::Company);
+        load_data(&mut names, COUNTRIES_DATA, EntityType::Country);
+        load_data(&mut names, PEOPLE_DATA, EntityType::Person);
+        load_data(&mut names, PRODUCTS_DATA, EntityType::Product);
+        load_data(&mut names, UNIVERSITIES_DATA, EntityType::University);
+
+        let max_words = names
+            .keys()
+            .map(|name| name.split(' ').count())
+            .max()
+            .unwrap_or(1);
+
+        Dictionary { names, max_words }
+    })
 }
 ```
 
 ### Rust Concept: The `Entry` API for HashMaps
 
-In `load_data`, `map.entry(name.to_string()).or_default().push(entity_type)` is the idiomatic way to append to a map value that may or may not exist yet. Without the Entry API, this would require two lookups:
+In `load_data`, `map.entry(name).or_default()` is the idiomatic way to get at a map value that may or may not exist yet. (We then check `contains` before pushing, because a few names appear twice in the same data file.) Without the Entry API, this would require two lookups:
 
 ```rust
 // Naive approach — two map lookups
 if map.contains_key(&name) {
     map.get_mut(&name).unwrap().push(entity_type);
 } else {
-    map.insert(name.to_string(), vec![entity_type]);
+    map.insert(name, vec![entity_type]);
 }
 ```
 
 The Entry API does a single lookup and returns a handle that lets us either use the existing value or insert a default:
 
 ```rust
-map.entry(name.to_string())  // one lookup
-    .or_default()            // insert Vec::new() if not present
-    .push(entity_type);      // append to the Vec (owned or newly created)
+map.entry(name)        // one lookup
+    .or_default()      // insert Vec::new() if not present
+    .push(entity_type); // append to the Vec (existing or newly created)
 ```
 
 This is both more efficient (one hash computation) and more expressive (the intent — "append to this entry, creating it if necessary" — is stated in one chain).
 
-The sliding window search implements the three-window matching logic:
+Also note that `normalize_word` returns a `&str` that borrows from its input: trimming never needs to copy, it just narrows the view.
+
+The sliding window search implements the greedy longest-match logic:
 
 ```rust
+/// Perform named entity recognition on a text string.
+///
+/// Splits the input on whitespace, strips surrounding punctuation from each
+/// word, and then calls [`entities_from_words`].
+///
+/// # Examples
+///
+/// ```
+/// let result = entities::text_to_entities("Bill Clinton went to Japan.");
+/// assert_eq!(result.people, vec!["Bill Clinton"]);
+/// assert_eq!(result.countries, vec!["Japan"]);
+/// ```
 pub fn text_to_entities(text: &str) -> Entities {
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(normalize_word)
+        .filter(|w| !w.is_empty())
+        .collect();
     entities_from_words(&words)
 }
 
+/// Perform NER on a pre-tokenized slice of words.
+///
+/// Uses a greedy *longest match first* sliding window: at each position we
+/// try the longest possible phrase, then shorter ones, down to a single
+/// word. When a phrase matches we record it and skip past all of its words,
+/// so "New York City" is reported once rather than also as "New York" and
+/// "York".
 pub fn entities_from_words(words: &[&str]) -> Entities {
-    let entity_map = get_entity_map();
+    let dict = dictionary();
     let mut result = Entities::default();
-    let len = words.len();
 
-    for i in 0..len {
-        // 3-word window — checked first (longest match wins)
-        if i + 2 < len {
-            let phrase = format!("{} {} {}", words[i], words[i + 1], words[i + 2]);
-            if let Some(types) = entity_map.get(&phrase) {
+    let mut i = 0;
+    while i < words.len() {
+        // Never look past the end of the input.
+        let longest = dict.max_words.min(words.len() - i);
+
+        // Try window sizes longest..=1 and stop at the first match.
+        let mut matched_len = 0;
+        for n in (1..=longest).rev() {
+            let phrase = words[i..i + n].join(" ");
+            if let Some(types) = dict.names.get(&phrase) {
                 add_entities(&mut result, &phrase, types);
+                matched_len = n;
+                break;
             }
         }
 
-        // 2-word window
-        if i + 1 < len {
-            let phrase = format!("{} {}", words[i], words[i + 1]);
-            if let Some(types) = entity_map.get(&phrase) {
-                add_entities(&mut result, &phrase, types);
-            }
-        }
-
-        // 1-word window
-        let word = words[i];
-        if let Some(types) = entity_map.get(word) {
-            add_entities(&mut result, word, types);
-        }
+        // Skip the matched words, or move ahead one word if nothing matched.
+        i += matched_len.max(1);
     }
 
     result
 }
 
+/// Add an entity name to the appropriate category vectors.
 fn add_entities(result: &mut Entities, name: &str, types: &[EntityType]) {
     for entity_type in types {
-        let name = name.to_string();
-        match entity_type {
-            EntityType::City => result.cities.push(name),
-            EntityType::Company => result.companies.push(name),
-            EntityType::Country => result.countries.push(name),
-            EntityType::Person => result.people.push(name),
-            EntityType::Product => result.products.push(name),
-            EntityType::University => result.universities.push(name),
-        }
+        let list = match entity_type {
+            EntityType::City => &mut result.cities,
+            EntityType::Company => &mut result.companies,
+            EntityType::Country => &mut result.countries,
+            EntityType::Person => &mut result.people,
+            EntityType::Product => &mut result.products,
+            EntityType::University => &mut result.universities,
+        };
+        list.push(name.to_string());
     }
 }
 ```
 
-Note that this implementation checks all windows at every position — it does not advance `i` after a match. This intentional design means overlapping entities can both be detected. The phrase "University of California San Francisco" will match "University of California" at position 0 and "San Francisco" at position 3 in separate passes, correctly recording both the university and the city. In a strict greedy longest-match system, the longer match would consume the tokens and prevent the shorter match — which would be incorrect here.
+A few details are worth tracing:
+
+- `words[i..i + n]` is a *slice* of `n` consecutive words starting at position `i`, and `.join(" ")` turns it into a phrase like `"University of California"` for the map lookup.
+- `(1..=longest).rev()` counts down from the longest window to 1, so longer names always win.
+- `dict.max_words.min(words.len() - i)` keeps the window from running past the end of the input. Without it, the slice `words[i..i + n]` would panic.
+- After a match we `break` out of the window loop, then advance `i` by the number of matched words. `matched_len.max(1)` means "move ahead at least one word" when nothing matched.
+
+In `add_entities`, the `match` evaluates to a *mutable reference* to the right `Vec` (`&mut result.cities` and so on), so the single `list.push(...)` line works for every category. The phrase "University of California in San Francisco" matches "University of California" at position 0, skips those three words, and then matches "San Francisco" at position 4 — both entities are captured, and neither is broken into fragments.
 
 
 ## Running the Example
@@ -250,8 +336,17 @@ fn main() {
         if !result.universities.is_empty() {
             println!("  Universities: {:?}", result.universities);
         }
+        if !result.products.is_empty() {
+            println!("  Products:     {:?}", result.products);
+        }
+
+        if result.is_empty() {
+            println!("  (no entities found)");
+        }
         println!();
     }
+
+    println!("All examples completed successfully!");
 }
 ```
 
@@ -268,17 +363,19 @@ $ cargo run --example example -p entities
 === Input ===
 "Google and Microsoft are based in the United States"
 
-  Companies:    ["Google", "Microsoft"]
   Countries:    ["United States"]
+  Companies:    ["Google", "Microsoft"]
 
 === Input ===
 "The President went to the University of California in San Francisco"
 
   Cities:       ["San Francisco"]
   Universities: ["University of California"]
+
+All examples completed successfully!
 ```
 
-"Bill Clinton" is correctly recognized as a single two-word entity rather than two separate words. "United States" resolves as a country despite being two words. "University of California" matches the three-word window, and "San Francisco" matches the two-word window at a different position in the same sentence — both are captured.
+"Bill Clinton" is correctly recognized as a single two-word entity rather than two separate words. "United States" resolves as a country despite being two words. "University of California" matches a three-word window, and "San Francisco" matches a two-word window later in the same sentence — both are captured. The word "President" is not in any dictionary, so it is ignored.
 
 
 ## Wrap-up

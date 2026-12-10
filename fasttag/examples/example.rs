@@ -24,23 +24,21 @@ fn main() {
     }
 
     // === Demonstrating transformation rules ===
-    println!("\n=== Transformation rules ===");
-
-    // Rule 4: words ending in "ly" → RB (adverb)
-    let tags = tag(&["quickly"]);
-    println!("\"quickly\" → {} (Rule: -ly → RB)", tags[0]);
-
-    // Rule 7: singular noun ending in "s" → NNS (plural)
-    let tags = tag(&["cats"]);
-    println!("\"cats\"    → {} (Rule: -s → NNS)", tags[0]);
-
-    // Rule 8: noun ending in "ing" → VBG (gerund)
-    let tags = tag(&["running"]);
-    println!("\"running\" → {} (Rule: -ing → VBG)", tags[0]);
-
-    // Rule 2: number detection
-    let tags = tag(&["3.14"]);
-    println!("\"3.14\"    → {} (Rule: number → CD)", tags[0]);
+    // These words are NOT in the lexicon, so each starts out as the default
+    // "NN" and one of the suffix rules corrects it.
+    println!("\n=== Transformation rules (words not in the lexicon) ===");
+    let examples = [
+        ("photobombed", "Rule 3: -ed → VBN"),
+        ("glitchily", "Rule 4: -ly → RB"),
+        ("geospatial", "Rule 5: -al → JJ"),
+        ("chatbots", "Rule 7: -s → NNS"),
+        ("vlogging", "Rule 8: -ing → VBG"),
+        ("3.14", "Rule 2: number → CD"),
+    ];
+    for (word, rule) in examples {
+        let tags = tag(&[word]);
+        println!("{word:<12} → {:<4} ({rule})", tags[0]);
+    }
 
     println!("\nAll examples completed successfully!");
 }

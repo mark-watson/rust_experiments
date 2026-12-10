@@ -13,10 +13,9 @@
 //!
 //! ## Algorithm
 //!
-//! Scans input text using sliding windows of 1, 2, and 3 words,
-//! checking each phrase against a dictionary of known entity names.
-//! Longer phrases are checked first for multi-word entity recognition
-//! (e.g., "New York City").
+//! Scans input text with a sliding window, checking each phrase against a
+//! dictionary of known entity names. Longer phrases are tried first so that
+//! multi-word names (e.g., "New York City") win over their parts.
 //!
 //! ## Example
 //!
@@ -24,7 +23,7 @@
 //! use entities::text_to_entities;
 //!
 //! let result = text_to_entities("Bill Clinton went to Japan");
-//! assert!(!result.countries.is_empty());
+//! assert_eq!(result.countries, vec!["Japan"]);
 //! ```
 
 use std::collections::HashMap;
@@ -116,33 +115,74 @@ impl Entities {
 // Global entity dictionary
 // ---------------------------------------------------------------------------
 
-/// The global entity dictionary: name → list of entity types.
-///
-/// A single name can belong to multiple categories (e.g., "Apple" could
-/// be both a company and a product).
-static ENTITY_MAP: OnceLock<HashMap<String, Vec<EntityType>>> = OnceLock::new();
+/// The entity dictionary built from the embedded name files.
+struct Dictionary {
+    /// Normalized name → list of entity types.
+    ///
+    /// A single name can belong to multiple categories (e.g., "Apple" could
+    /// be both a company and a product).
+    names: HashMap<String, Vec<EntityType>>,
+    /// Number of words in the longest name. This is the largest sliding
+    /// window we ever need to try.
+    max_words: usize,
+}
 
-/// Load a data file into the entity map.
+static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
+
+/// Strip punctuation from the start and end of a word, so that
+/// `"Japan."` and `"(Google)"` become `"Japan"` and `"Google"`.
+///
+/// The same normalization is applied to both the dictionary names and the
+/// input text, so they always compare equal when they should.
+fn normalize_word(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// Normalize a multi-word phrase: normalize each word, drop words that were
+/// pure punctuation, and join the rest with single spaces.
+fn normalize_phrase(phrase: &str) -> String {
+    phrase
+        .split_whitespace()
+        .map(normalize_word)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<&str>>()
+        .join(" ")
+}
+
+/// Add every name in one embedded data file (one name per line) to the map.
 fn load_data(map: &mut HashMap<String, Vec<EntityType>>, data: &str, entity_type: EntityType) {
     for line in data.lines() {
-        let name = line.trim();
+        let name = normalize_phrase(line);
         if !name.is_empty() {
-            map.entry(name.to_string()).or_default().push(entity_type);
+            // The `entry` API: get the existing Vec for this name, or insert
+            // an empty one -- all with a single hash lookup.
+            let types = map.entry(name).or_default();
+            // Some data files list the same name twice; record it only once.
+            if !types.contains(&entity_type) {
+                types.push(entity_type);
+            }
         }
     }
 }
 
-/// Get or initialize the entity dictionary.
-fn get_entity_map() -> &'static HashMap<String, Vec<EntityType>> {
-    ENTITY_MAP.get_or_init(|| {
-        let mut map = HashMap::new();
-        load_data(&mut map, CITIES_DATA, EntityType::City);
-        load_data(&mut map, COMPANIES_DATA, EntityType::Company);
-        load_data(&mut map, COUNTRIES_DATA, EntityType::Country);
-        load_data(&mut map, PEOPLE_DATA, EntityType::Person);
-        load_data(&mut map, PRODUCTS_DATA, EntityType::Product);
-        load_data(&mut map, UNIVERSITIES_DATA, EntityType::University);
-        map
+/// Get (building on first use) the global entity dictionary.
+fn dictionary() -> &'static Dictionary {
+    DICTIONARY.get_or_init(|| {
+        let mut names = HashMap::new();
+        load_data(&mut names, CITIES_DATA, EntityType::City);
+        load_data(&mut names, COMPANIES_DATA, EntityType::Company);
+        load_data(&mut names, COUNTRIES_DATA, EntityType::Country);
+        load_data(&mut names, PEOPLE_DATA, EntityType::Person);
+        load_data(&mut names, PRODUCTS_DATA, EntityType::Product);
+        load_data(&mut names, UNIVERSITIES_DATA, EntityType::University);
+
+        let max_words = names
+            .keys()
+            .map(|name| name.split(' ').count())
+            .max()
+            .unwrap_or(1);
+
+        Dictionary { names, max_words }
     })
 }
 
@@ -152,50 +192,54 @@ fn get_entity_map() -> &'static HashMap<String, Vec<EntityType>> {
 
 /// Perform named entity recognition on a text string.
 ///
-/// Tokenizes the input by whitespace and scans using 1-, 2-, and 3-word
-/// sliding windows.
+/// Splits the input on whitespace, strips surrounding punctuation from each
+/// word, and then calls [`entities_from_words`].
 ///
 /// # Examples
 ///
 /// ```
-/// let result = entities::text_to_entities("Bill Clinton went to Japan");
-/// assert!(result.countries.iter().any(|c| c == "Japan"));
+/// let result = entities::text_to_entities("Bill Clinton went to Japan.");
+/// assert_eq!(result.people, vec!["Bill Clinton"]);
+/// assert_eq!(result.countries, vec!["Japan"]);
 /// ```
 pub fn text_to_entities(text: &str) -> Entities {
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(normalize_word)
+        .filter(|w| !w.is_empty())
+        .collect();
     entities_from_words(&words)
 }
 
 /// Perform NER on a pre-tokenized slice of words.
 ///
-/// Checks 3-word, 2-word, and 1-word windows at each position.
+/// Uses a greedy *longest match first* sliding window: at each position we
+/// try the longest possible phrase, then shorter ones, down to a single
+/// word. When a phrase matches we record it and skip past all of its words,
+/// so "New York City" is reported once rather than also as "New York" and
+/// "York".
 pub fn entities_from_words(words: &[&str]) -> Entities {
-    let entity_map = get_entity_map();
+    let dict = dictionary();
     let mut result = Entities::default();
-    let len = words.len();
 
-    for i in 0..len {
-        // 3-word window
-        if i + 2 < len {
-            let phrase = format!("{} {} {}", words[i], words[i + 1], words[i + 2]);
-            if let Some(types) = entity_map.get(&phrase) {
+    let mut i = 0;
+    while i < words.len() {
+        // Never look past the end of the input.
+        let longest = dict.max_words.min(words.len() - i);
+
+        // Try window sizes longest..=1 and stop at the first match.
+        let mut matched_len = 0;
+        for n in (1..=longest).rev() {
+            let phrase = words[i..i + n].join(" ");
+            if let Some(types) = dict.names.get(&phrase) {
                 add_entities(&mut result, &phrase, types);
+                matched_len = n;
+                break;
             }
         }
 
-        // 2-word window
-        if i + 1 < len {
-            let phrase = format!("{} {}", words[i], words[i + 1]);
-            if let Some(types) = entity_map.get(&phrase) {
-                add_entities(&mut result, &phrase, types);
-            }
-        }
-
-        // 1-word window
-        let word = words[i];
-        if let Some(types) = entity_map.get(word) {
-            add_entities(&mut result, word, types);
-        }
+        // Skip the matched words, or move ahead one word if nothing matched.
+        i += matched_len.max(1);
     }
 
     result
@@ -203,16 +247,16 @@ pub fn entities_from_words(words: &[&str]) -> Entities {
 
 /// Add an entity name to the appropriate category vectors.
 fn add_entities(result: &mut Entities, name: &str, types: &[EntityType]) {
-    let owned = name.to_string();
     for entity_type in types {
-        match entity_type {
-            EntityType::City => result.cities.push(owned.clone()),
-            EntityType::Company => result.companies.push(owned.clone()),
-            EntityType::Country => result.countries.push(owned.clone()),
-            EntityType::Person => result.people.push(owned.clone()),
-            EntityType::Product => result.products.push(owned.clone()),
-            EntityType::University => result.universities.push(owned.clone()),
-        }
+        let list = match entity_type {
+            EntityType::City => &mut result.cities,
+            EntityType::Company => &mut result.companies,
+            EntityType::Country => &mut result.countries,
+            EntityType::Person => &mut result.people,
+            EntityType::Product => &mut result.products,
+            EntityType::University => &mut result.universities,
+        };
+        list.push(name.to_string());
     }
 }
 
@@ -226,8 +270,9 @@ mod tests {
 
     #[test]
     fn test_entity_map_loads() {
-        let map = get_entity_map();
-        assert!(!map.is_empty(), "Entity map should not be empty");
+        let dict = dictionary();
+        assert!(!dict.names.is_empty(), "Entity map should not be empty");
+        assert!(dict.max_words > 3, "Some names are longer than 3 words");
     }
 
     #[test]
@@ -255,8 +300,34 @@ mod tests {
     #[test]
     fn test_no_entities() {
         let result = text_to_entities("the quick brown fox jumps");
-        // May or may not be empty depending on data, but should not panic
-        let _ = result;
+        assert!(result.is_empty(), "Got: {result:?}");
+    }
+
+    #[test]
+    fn test_punctuation_is_ignored() {
+        let result = text_to_entities("Bill Clinton visited Germany, France, and (briefly) Japan.");
+        assert_eq!(result.people, vec!["Bill Clinton"]);
+        assert_eq!(result.countries, vec!["Germany", "France", "Japan"]);
+    }
+
+    #[test]
+    fn test_longest_match_wins() {
+        let result =
+            text_to_entities("The President went to the University of California in San Francisco");
+        assert_eq!(result.universities, vec!["University of California"]);
+        assert_eq!(result.cities, vec!["San Francisco"]);
+    }
+
+    #[test]
+    fn test_names_longer_than_three_words() {
+        let dict = dictionary();
+        let long_name = dict
+            .names
+            .keys()
+            .find(|name| name.split(' ').count() > 3)
+            .expect("data contains a name with more than 3 words");
+        let text = format!("Yesterday {long_name} was in the news");
+        assert!(!text_to_entities(&text).is_empty());
     }
 
     #[test]
@@ -308,11 +379,8 @@ mod tests {
     fn test_multi_category_text() {
         // Text with multiple entity types
         let result = text_to_entities("Google is based in San Francisco in the United States");
-        // At least some categories should match
-        let total = result.cities.len()
-            + result.companies.len()
-            + result.countries.len()
-            + result.people.len();
-        assert!(total > 0, "Should find at least one entity");
+        assert_eq!(result.companies, vec!["Google"]);
+        assert_eq!(result.cities, vec!["San Francisco"]);
+        assert_eq!(result.countries, vec!["United States"]);
     }
 }

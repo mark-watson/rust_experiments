@@ -7,7 +7,7 @@
 //!
 //! - **`reqwest`**: HTTP client library (blocking mode)
 //! - **`serde_json`**: JSON parsing with `Value` type
-//! - **`Result` error handling**: Custom error type with `thiserror`-style patterns
+//! - **`Result` error handling**: A hand-written custom error enum
 //! - **`urlencoding`**: URL-encoding SPARQL queries
 //! - **`From` trait**: Error conversion for `?` operator
 //!
@@ -49,11 +49,30 @@ pub enum SparqlError {
 impl fmt::Display for SparqlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SparqlError::Http(e) => write!(f, "HTTP error: {e}"),
+            SparqlError::Http(e) => {
+                write!(f, "HTTP error: ")?;
+                write_with_causes(f, e)
+            }
             SparqlError::Json(e) => write!(f, "JSON parse error: {e}"),
             SparqlError::ParseError(msg) => write!(f, "SPARQL parse error: {msg}"),
         }
     }
+}
+
+/// Write `err` followed by each of its underlying causes, separated by
+/// `": "`.
+///
+/// `reqwest` errors are layered: the top-level message ("error sending
+/// request") rarely says *why*. The real cause ("connection refused", a TLS
+/// failure, ...) is found by following `source()` down the chain.
+fn write_with_causes(f: &mut fmt::Formatter<'_>, err: &dyn std::error::Error) -> fmt::Result {
+    write!(f, "{err}")?;
+    let mut cause = err.source();
+    while let Some(c) = cause {
+        write!(f, ": {c}")?;
+        cause = c.source();
+    }
+    Ok(())
 }
 
 impl std::error::Error for SparqlError {

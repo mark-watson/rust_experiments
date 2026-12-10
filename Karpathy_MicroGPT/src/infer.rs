@@ -33,7 +33,7 @@ pub fn run_inference(
     sd: &StateDict,
     cfg: &ModelConfig,
     bos: usize,
-    charset: &str,
+    charset: &[char],
     num_samples: usize,
 ) {
     let temperature: f32 = 0.5;
@@ -64,7 +64,7 @@ pub fn run_inference(
                 break; // end-of-sequence
             }
             // Map token index back to character
-            if let Some(ch) = charset.chars().nth(tok) {
+            if let Some(&ch) = charset.get(tok) {
                 sample.push(ch);
             }
         }

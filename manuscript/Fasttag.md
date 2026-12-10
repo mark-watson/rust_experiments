@@ -27,6 +27,7 @@ Our tagger uses a subset of the Penn Treebank II POS tag set, the standard tag v
 | `RB` | Adverb | "quickly", "very" |
 | `DT` | Determiner | "the", "a", "an" |
 | `JJ` | Adjective | "large", "blue" |
+| `IN` | Preposition | "by", "in", "of" |
 | `PRP` | Personal pronoun | "he", "she", "they" |
 | `TO` | "to" | "to" |
 | `CD` | Cardinal number | "3.14", "42" |
@@ -71,19 +72,26 @@ Parsing a large embedded lexicon into an in-memory `HashMap` during every functi
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-static LEXICON: OnceLock<HashMap<String, String>> = OnceLock::new();
+/// Global lexicon: word → first (most likely) POS tag.
+///
+/// # Rust Concept: `OnceLock`
+///
+/// `OnceLock` provides thread-safe, lazy one-time initialization.
+/// The lexicon is parsed once on first access and shared immutably.
+///
+/// Both keys and values are `&'static str` slices that point directly into
+/// `LEXICON_DATA`, so building the map copies no string data at all.
+static LEXICON: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 
-fn get_lexicon() -> &'static HashMap<String, String> {
+/// Get or initialize the lexicon HashMap.
+fn get_lexicon() -> &'static HashMap<&'static str, &'static str> {
     LEXICON.get_or_init(|| {
         let mut map = HashMap::new();
         for line in LEXICON_DATA.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Some((word, tags)) = line.split_once('\t') {
+            // Format: "word<TAB>TAG1 TAG2 ..." -- the first tag is the most common.
+            if let Some((word, tags)) = line.trim().split_once('\t') {
                 if let Some(first_tag) = tags.split_whitespace().next() {
-                    map.insert(word.to_string(), first_tag.to_string());
+                    map.insert(word, first_tag);
                 }
             }
         }
@@ -92,9 +100,11 @@ fn get_lexicon() -> &'static HashMap<String, String> {
 }
 ```
 
+Notice the type `HashMap<&'static str, &'static str>`. The words and tags in the map are *slices of `LEXICON_DATA` itself*: `split_once` and `split_whitespace` return `&str` views into the embedded text rather than copies, and because `LEXICON_DATA` lives for the whole program (`'static`), so do those views. Building a 90,000-entry map therefore copies no string data at all. A `HashMap<String, String>` would work too, but would allocate two new strings per line.
+
 `LEXICON.get_or_init(closure)` is the key operation. The first thread to call this method runs the closure, builds the `HashMap`, and stores it inside the `OnceLock`. Every subsequent call — from any thread — receives an immutable reference to the already-built map without running the closure again. The `OnceLock` guarantees this is atomic and race-free.
 
-The `&'static HashMap<...>` return type tells callers they are receiving a reference to data that will live forever — they can store it, pass it around, and use it from multiple threads without any synchronization overhead after initialization.
+The `&'static HashMap<&'static str, &'static str>` return type tells callers they are receiving a reference to data that will live forever — they can store it, pass it around, and use it from multiple threads without any synchronization overhead after initialization.
 
 
 ## The Tagging and Rule Algorithm
@@ -102,90 +112,120 @@ The `&'static HashMap<...>` return type tells callers they are receiving a refer
 The tagger uses a two-step algorithm. First, it looks up each word in the lexicon — trying the exact case, then the lowercased form. If the word is not found at all, it defaults to `"NN"` (singular noun), which is the most common tag across English text. Second, it applies eight Brill-style rules that correct the most frequent baseline errors by examining word suffixes and neighboring tags:
 
 ```rust
-pub fn tag(words: &[&str]) -> Vec<String> {
+/// Look up a word's tag: exact spelling first, then lowercase.
+///
+/// Returns `None` if the word is not in the lexicon.
+fn lookup(word: &str) -> Option<&'static str> {
     let lexicon = get_lexicon();
-    let len = words.len();
-    let mut tags: Vec<String> = Vec::with_capacity(len);
-    let mut last_tag = String::new();
+    // `copied()` turns `Option<&&str>` into `Option<&str>`.
+    // The lowercase lookup allocates a new String, so only do it on a miss.
+    lexicon
+        .get(word)
+        .or_else(|| lexicon.get(word.to_lowercase().as_str()))
+        .copied()
+}
+
+/// Bracket characters, which are tagged as themselves (e.g. "(" → "(").
+const BRACKETS: [&str; 6] = ["(", ")", "[", "]", "{", "}"];
+
+/// Does this word look like a number, e.g. "42", "3.14", or "1,000"?
+fn is_number(word: &str) -> bool {
+    word.chars().any(|c| c.is_ascii_digit()) && word.replace(',', "").parse::<f64>().is_ok()
+}
+
+/// Tag a slice of words with their part-of-speech tags.
+///
+/// Returns a `Vec<String>` of POS tags, one per input word.
+///
+/// # Algorithm
+///
+/// For each word:
+/// 1. Look up in lexicon (exact match, then lowercase)
+/// 2. Default to "NN" (noun) if not found
+/// 3. Apply 8 Brill-style transformation rules
+///
+/// # Examples
+///
+/// ```
+/// let tags = fasttag::tag(&["the", "cat", "ran"]);
+/// assert_eq!(tags, vec!["DT", "NN", "VBD"]);
+/// ```
+pub fn tag(words: &[&str]) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::with_capacity(words.len());
+
+    // Tags are `&'static str`: they either come from the lexicon or are
+    // string literals like "NN", so we never need to allocate while
+    // applying the rules.
+    let mut previous_tag: &str = "";
 
     for (k, word) in words.iter().enumerate() {
-        let lcw = word.to_lowercase();
+        let word: &str = word;
 
-        // Lexicon lookup: try exact case first, then lowercase
-        let mut r = lexicon
-            .get(*word)
-            .or_else(|| lexicon.get(&lcw))
-            .cloned();
+        // Look the word up; brackets are tagged as themselves; anything else
+        // unknown defaults to singular noun, the most common tag in English.
+        let mut tag: &str = lookup(word)
+            .or_else(|| BRACKETS.iter().find(|b| **b == word).copied())
+            .unwrap_or("NN");
 
-        // Bracket/paren handling — tag literally
-        if r.is_none() && matches!(*word, "(" | ")" | "[" | "]" | "{" | "}") {
-            r = Some(word.to_string());
+        // --- Transformation Rules ---
+
+        // Rule 1: DT followed by VBD/VBP/VB → change verb to NN ("the run")
+        if previous_tag == "DT" && matches!(tag, "VBD" | "VBP" | "VB") {
+            tag = "NN";
         }
 
-        // Default to "NN" if not found
-        let mut tag = r.unwrap_or_else(|| "NN".to_string());
-
-        // --- Eight Brill-style Transformation Rules ---
-
-        // Rule 1: DT (determiner) followed by a verb form → reinterpret as NN
-        // "the run" — "run" should be a noun, not a verb
-        if last_tag == "DT" && (tag == "VBD" || tag == "VBP" || tag == "VB") {
-            tag = "NN".to_string();
+        // Rule 2: A "noun" that is really a number → CD ("3.14", "1,000")
+        if tag.starts_with('N') && is_number(word) {
+            tag = "CD";
         }
 
-        // Rule 2: Word containing "." with length > 1 → cardinal number (CD)
-        // "3.14", "1,000.00" are numbers, not abbreviations
-        if word.contains('.') && word.len() > 1 {
-            tag = "CD".to_string();
-        }
-
-        // Rule 3: Noun ending in "ed" → past participle (VBN)
-        // "crashed" tagged NN by the lexicon → VBN (was crashed)
+        // Rule 3: Noun ending in "ed" → past participle VBN
         if tag.starts_with('N') && word.ends_with("ed") && word.len() > 2 {
-            tag = "VBN".to_string();
+            tag = "VBN";
         }
 
-        // Rule 4: Word ending in "ly" → adverb (RB)
-        // "quickly", "slowly", "completely" are almost always adverbs
+        // Rule 4: Any word ending in "ly" → adverb RB ("quickly")
         if word.ends_with("ly") && word.len() > 2 {
-            tag = "RB".to_string();
+            tag = "RB";
         }
 
-        // Rule 5: Noun ending in "al" → adverb (RB)
-        // "musical", "thermal" as modifiers act adverbially
-        if (tag == "NN" || tag == "NNS") && word.ends_with("al") && word.len() > 2 {
-            tag = "RB".to_string();
+        // Rule 5: Common noun ending in "al" → adjective JJ ("tropical")
+        if matches!(tag, "NN" | "NNS") && word.ends_with("al") && word.len() > 2 {
+            tag = "JJ";
         }
 
-        // Rule 6: Noun preceded by "would" → verb base form (VB)
-        // "would run" — "run" after modal should be VB
-        if tag.starts_with("NN") && k > 0 && words[k - 1].to_lowercase() == "would" {
-            tag = "VB".to_string();
+        // Rule 6: Noun preceded by "would" → verb VB ("would run")
+        if tag.starts_with("NN") && k > 0 && words[k - 1].eq_ignore_ascii_case("would") {
+            tag = "VB";
         }
 
-        // Rule 7: Singular noun ending in "s" → plural noun (NNS)
-        // "cats", "dogs" not in lexicon → singular default → correct to plural
+        // Rule 7: Singular noun ending in "s" → plural NNS ("cats")
         if tag == "NN" && word.ends_with('s') && word.len() > 1 {
-            tag = "NNS".to_string();
+            tag = "NNS";
         }
 
-        // Rule 8: Noun ending in "ing" → gerund (VBG)
-        // "running", "eating" — action nominals become gerunds
+        // Rule 8: Noun ending in "ing" → gerund VBG ("running")
         if tag.starts_with("NN") && word.ends_with("ing") && word.len() > 3 {
-            tag = "VBG".to_string();
+            tag = "VBG";
         }
 
-        last_tag = tag.clone();
-        tags.push(tag);
+        previous_tag = tag;
+        tags.push(tag.to_string());
     }
 
     tags
 }
 ```
 
+The working variable `tag` has type `&str`, not `String`. Every possible tag is either a lexicon entry (a `&'static str` slice of the embedded data) or a string literal like `"NN"` (also `&'static str`), so each rule can simply write `tag = "NN";` without allocating. We only convert to an owned `String` once per word, at the very end with `tag.to_string()`. The `matches!` macro is a compact way to compare against several values: `matches!(tag, "VBD" | "VBP" | "VB")` is `true` if `tag` equals any of the three.
+
+The lookup step reads naturally as a chain on `Option`: try the lexicon (`lookup`), *or else* check whether the word is a bracket, *or* fall back to `"NN"`. Each step only runs if the previous one returned `None`.
+
+Two rules deserve a note. Rule 2 asks `is_number`, which requires at least one digit and a successful `parse::<f64>()` (after removing thousands separators), so `"3.14"` and `"1,000"` become `CD` while abbreviations such as `"U.S."` and `"Mr."` keep their lexicon tag. The digit check matters because Rust's float parser also accepts words like `"inf"` and `"NaN"`. Rule 5 follows the original FastTag tagger: a common noun ending in `-al` ("tropical", "musical") is usually an adjective, `JJ`.
+
 Each rule is a single `if` statement that reads like a linguistic description. Rule 1 captures the English pattern that a determiner followed by a word that could be a verb is most likely nominal ("the book", "the run"). Rule 4 exploits the highly regular English morphology of adverbs ending in `-ly`. Rules 7 and 8 handle the common case of regular plurals and gerunds that the lexicon may not cover for all words. These eight rules collectively fix the most frequent errors that a pure lexicon lookup produces.
 
-The `last_tag` variable carries state between iterations — it implements the contextual portion of the Brill framework where the tag of one word depends on the tag assigned to the previous word.
+The `previous_tag` variable carries state between iterations — it implements the contextual portion of the Brill framework where the tag of one word depends on the tag assigned to the previous word.
 
 We also provide a convenience function that tokenizes a sentence by whitespace and zips words with their tags:
 
@@ -210,12 +250,20 @@ pub fn tag_string(input: &str) -> Vec<(String, String)> {
 use fasttag::{tag, tag_string};
 
 fn main() {
+    // === Basic POS tagging ===
+    println!("=== Basic POS tagging ===");
+    let words = vec!["the", "cat", "ran", "quickly"];
+    let tags = tag(&words);
+    println!("Words: {words:?}");
+    println!("Tags:  {tags:?}\n");
+
     // === tag_string convenience function ===
     println!("=== tag_string ===");
     let sentences = [
         "President Bush went to China",
         "The stock market crashed yesterday",
         "She is running very quickly",
+        "The beautiful painting was created by Monet",
     ];
 
     for sentence in &sentences {
@@ -225,12 +273,23 @@ fn main() {
     }
 
     // === Demonstrating transformation rules ===
-    println!("\n=== Transformation rules ===");
-    let words = ["quickly", "cats", "running", "3.14"];
-    let tags = tag(&words);
-    for (w, t) in words.iter().zip(tags.iter()) {
-        println!("  {:<8} → {}", w, t);
+    // These words are NOT in the lexicon, so each starts out as the default
+    // "NN" and one of the suffix rules corrects it.
+    println!("\n=== Transformation rules (words not in the lexicon) ===");
+    let examples = [
+        ("photobombed", "Rule 3: -ed → VBN"),
+        ("glitchily", "Rule 4: -ly → RB"),
+        ("geospatial", "Rule 5: -al → JJ"),
+        ("chatbots", "Rule 7: -s → NNS"),
+        ("vlogging", "Rule 8: -ing → VBG"),
+        ("3.14", "Rule 2: number → CD"),
+    ];
+    for (word, rule) in examples {
+        let tags = tag(&[word]);
+        println!("{word:<12} → {:<4} ({rule})", tags[0]);
     }
+
+    println!("\nAll examples completed successfully!");
 }
 ```
 
@@ -238,19 +297,30 @@ Run it using Cargo:
 
 ```bash
 $ cargo run --example example -p fasttag
+=== Basic POS tagging ===
+Words: ["the", "cat", "ran", "quickly"]
+Tags:  ["DT", "NN", "VBD", "RB"]
+
 === tag_string ===
 President/NNP Bush/NNP went/VBD to/TO China/NNP
-The/DT stock/NN market/NN crashed/VBN yesterday/NN
+The/DT stock/NN market/NN crashed/VBD yesterday/NN
 She/PRP is/VBZ running/VBG very/RB quickly/RB
+The/DT beautiful/JJ painting/VBG was/VBD created/VBN by/IN Monet/NNP
 
-=== Transformation rules ===
-  quickly  → RB
-  cats     → NNS
-  running  → VBG
-  3.14     → CD
+=== Transformation rules (words not in the lexicon) ===
+photobombed  → VBN  (Rule 3: -ed → VBN)
+glitchily    → RB   (Rule 4: -ly → RB)
+geospatial   → JJ   (Rule 5: -al → JJ)
+chatbots     → NNS  (Rule 7: -s → NNS)
+vlogging     → VBG  (Rule 8: -ing → VBG)
+3.14         → CD   (Rule 2: number → CD)
+
+All examples completed successfully!
 ```
 
-The first sentence correctly identifies "President", "Bush", and "China" as proper nouns. The second applies Rule 3 to tag "crashed" as `VBN` (past participle) rather than the default noun the lexicon might suggest. "running" gets Rule 8 (gerund), "quickly" gets Rule 4 (adverb), and "3.14" gets Rule 2 (cardinal number).
+The first sentence correctly identifies "President", "Bush", and "China" as proper nouns. In the second, "crashed" is found in the lexicon as `VBD` (past tense), so no rule needs to fire. In the last sentence, the lexicon's first tag for "painting" is `NN`, so Rule 8 turns it into a gerund (`VBG`), while "created" is looked up directly as `VBN`.
+
+The rule demonstrations deliberately use words that are *not* in the lexicon (common words like "quickly" and "cats" already have the right tag there, so no rule would fire). Each one starts as the default `NN`, and the suffix rules correct it: "photobombed" becomes a past participle, "glitchily" an adverb, "geospatial" an adjective, "chatbots" a plural noun, and "vlogging" a gerund. "3.14" is recognized as a number by Rule 2.
 
 
 ## Wrap-up

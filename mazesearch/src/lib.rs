@@ -208,7 +208,7 @@ fn dfs_helper(
     graph: &Graph,
     current: usize,
     goal: usize,
-    visited: &mut Vec<bool>,
+    visited: &mut [bool],
     path: &mut Vec<usize>,
 ) -> bool {
     visited[current] = true;

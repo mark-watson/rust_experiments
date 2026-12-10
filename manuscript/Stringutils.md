@@ -26,7 +26,7 @@ A function that accepts `&str` works with string literals, slices of `String` va
 
 In Java, a `String` is internally an array of 16-bit `char` values (UTF-16). In Python, strings are sequences of Unicode code points. Rust's strings are raw **UTF-8 bytes**. A single Unicode code point can occupy one to four bytes, so you cannot safely index a Rust `&str` by byte position without risk of landing in the middle of a character.
 
-This is why we use `.chars()` (an iterator over decoded Unicode code points) rather than byte indexing whenever we want to navigate characters. Our `trim_punctuation` function below collects into `Vec<char>` precisely for this reason.
+This is why we use `.chars()` (an iterator over decoded Unicode code points), or standard library methods like `trim_matches` that work in whole characters, rather than byte indexing whenever we want to navigate characters. Our `node_name_from_uri` and `trim_punctuation` functions below both follow this rule.
 
 
 ## Crate Dependencies
@@ -54,12 +54,23 @@ Replacing all occurrences of one substring with another is a fundamental string 
 
 ```rust
 /// Replace all occurrences of `old` with `new_str` in `s`.
+///
+/// Equivalent to Common Lisp `(replace-all string part replacement)`.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(stringutils::replace_all("aaa", "a", "bb"), "bbbbbb");
+/// ```
 pub fn replace_all(s: &str, old: &str, new_str: &str) -> String {
+    if old.is_empty() {
+        return s.to_string();
+    }
     s.replace(old, new_str)
 }
 ```
 
-`str::replace` allocates a fresh `String` on the heap and copies the modified content into it. Our wrapper takes `&str` parameters (borrows from the caller, no copy) and returns an owned `String` (the caller takes ownership of the new allocation). This is the canonical `&str` → `String` pattern.
+The early return handles an edge case: `str::replace` with an empty pattern matches between every character, so `"abc".replace("", "-")` gives `"-a-b-c-"`. We treat an empty pattern as "nothing to replace" instead. `str::replace` allocates a fresh `String` on the heap and copies the modified content into it. Our wrapper takes `&str` parameters (borrows from the caller, no copy) and returns an owned `String` (the caller takes ownership of the new allocation). This is the canonical `&str` → `String` pattern.
 
 ### 2. Reading a File to a String
 
@@ -70,8 +81,18 @@ use std::fs;
 use std::io;
 
 /// Read the entire contents of a file into a `String`.
-pub fn file_to_string(path: &str) -> io::Result<String> {
+///
+/// Equivalent to Common Lisp `(file-to-string filename)`.
+///
+/// # Errors
+///
+/// Returns `io::Error` if the file cannot be read.
+pub fn file_to_string(path: impl AsRef<std::path::Path>) -> io::Result<String> {
+    fs::read_to_string(path)
+}
 ```
+
+The parameter type `impl AsRef<std::path::Path>` means "any type that can be viewed as a file path". Callers can pass a `&str` like `"Cargo.toml"`, a `String`, or a `PathBuf` built with `Path::join`, and the function accepts all of them without the caller converting anything first. This is the same signature the standard library's `fs::read_to_string` uses.
 
 #### Rust Concept: `Result<T, E>` Instead of Exceptions
 
@@ -93,25 +114,40 @@ When processing data from knowledge graphs or web scrapers, we often encounter r
 ```rust
 /// Convert a URI to a safe node name by stripping protocol prefixes
 /// and replacing special characters with underscores.
+///
+/// Equivalent to Common Lisp `(node-name-from-uri uri)`.
+///
+/// # Examples
+///
+/// ```
+/// let name = stringutils::node_name_from_uri(
+///     "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+/// );
+/// assert_eq!(name, "en_wikipedia_org_wiki_Rust_programming_language");
+/// ```
 pub fn node_name_from_uri(uri: &str) -> String {
-    let mut result = uri.to_string();
-    // Strip protocol prefixes
-    for prefix in &["https://", "http://"] {
-        result = result.replace(prefix, "");
+    let stripped = uri
+        .strip_prefix("https://")
+        .or_else(|| uri.strip_prefix("http://"))
+        .unwrap_or(uri);
+    let mut out = String::with_capacity(stripped.len());
+    for c in stripped.chars() {
+        match c {
+            '/' | '.' | ' ' | '-' | '?' | '=' | '&' | '#' | ':' => out.push('_'),
+            '(' | ')' | '<' | '>' | '\'' | '"' => {}
+            _ => out.push(c),
+        }
     }
-    // Replace special characters with underscores
-    for ch in &["/", ".", " ", "-", "?", "="] {
-        result = result.replace(ch, "_");
-    }
-    // Remove characters that should be dropped entirely
-    for ch in &["(", ")", "<", ">", "'", "\""] {
-        result = result.replace(ch, "");
-    }
-    result
+    out
 }
 ```
 
-We convert the `&str` slice to an owned `String` with `.to_string()` on the first line, then modify it in place with successive `.replace` calls. Each call allocates a new `String` and drops the previous one — not the most efficient approach for a hot path, but clear and correct for a utility function called on modest input sizes.
+The function works in two steps:
+
+1. **Strip the protocol.** `strip_prefix` returns `Some(rest)` if the string starts with the prefix and `None` otherwise. Chaining `.or_else(...)` tries the second prefix only if the first one failed, and `.unwrap_or(uri)` falls back to the original string if neither matched. Because `strip_prefix` only looks at the *start* of the string, a `"http://"` appearing later in the URI is left alone.
+2. **Map each character.** We walk the remaining text once with `.chars()` and decide what to do with each character in a `match`: separators become `_`, brackets and quotes are dropped (the empty block `{}` does nothing), and everything else is copied through. The `|` in a match arm means "any of these".
+
+`String::with_capacity` pre-allocates enough room for the output, so pushing characters never needs to reallocate. The result is built in a single pass with a single allocation.
 
 ### 4. Matching Candidates
 
@@ -132,27 +168,23 @@ When tokenizing text, we need to strip leading and trailing punctuation while pr
 
 ```rust
 /// Trim leading and trailing punctuation characters from a string.
+///
+/// Keeps alphanumeric characters and hyphens in the interior of the string.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(stringutils::trim_punctuation("...hello..."), "hello");
+/// assert_eq!(stringutils::trim_punctuation("(test)"), "test");
+/// ```
 pub fn trim_punctuation(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let start = chars
-        .iter()
-        .position(|c| c.is_alphanumeric())
-        .unwrap_or(0);
-    let end = chars
-        .iter()
-        .rposition(|c| c.is_alphanumeric())
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    if start >= end {
-        return String::new();
-    }
-    chars[start..end].iter().collect()
+    s.trim_matches(|c: char| !c.is_alphanumeric()).to_string()
 }
 ```
 
-We collect `.chars()` into a `Vec<char>` to get random-access indexing over Unicode code points. `.position()` scans from the left for the first alphanumeric code point; `.rposition()` scans from the right. The slice `chars[start..end]` captures only the inner portion, and `.iter().collect()` reassembles it into a `String`. The `.map(|i| i + 1)` on the right position converts a zero-based code-point index into an exclusive end index for the slice.
+The standard library's `str::trim_matches` does the work. Instead of a fixed character, we pass it a *closure* — `|c: char| !c.is_alphanumeric()` — that answers "should this character be trimmed?" for each character. `trim_matches` removes matching characters from both ends and stops at the first character that does not match, so interior hyphens and apostrophes survive.
 
-Collecting to `Vec<char>` is the right choice here because UTF-8 byte offsets do not correspond to code-point offsets for non-ASCII characters. A string like `"«bonjour»"` has byte indices that differ from its character indices; going through `Vec<char>` keeps the logic correct for all Unicode input.
+`trim_matches` returns a `&str` that borrows from `s` (no copying yet); `.to_string()` turns it into an owned `String` for the caller. Because `trim_matches` works in whole characters and `.is_alphanumeric()` is Unicode-aware, input like `"«bonjour»"` is handled correctly with no special cases.
 
 
 ## Running the Example
@@ -160,7 +192,9 @@ Collecting to `Vec<char>` is the right choice here because UTF-8 byte offsets do
 The example program (`examples/example.rs`) exercises all five utility functions:
 
 ```rust
-use stringutils::{contains_any, file_to_string, node_name_from_uri, replace_all, trim_punctuation};
+use stringutils::{
+    contains_any, file_to_string, node_name_from_uri, replace_all, trim_punctuation,
+};
 
 fn main() {
     // === replace_all ===
@@ -184,8 +218,14 @@ fn main() {
     println!("\n=== contains_any ===");
     let text = "The quick brown fox jumps over the lazy dog";
     println!("Text: \"{text}\"");
-    println!("  contains [\"cat\", \"fox\"]: {}", contains_any(text, &["cat", "fox"]));
-    println!("  contains [\"cat\", \"bird\"]: {}", contains_any(text, &["cat", "bird"]));
+    println!(
+        "  contains [\"cat\", \"fox\"]: {}",
+        contains_any(text, &["cat", "fox"])
+    );
+    println!(
+        "  contains [\"cat\", \"bird\"]: {}",
+        contains_any(text, &["cat", "bird"])
+    );
 
     // === trim_punctuation ===
     println!("\n=== trim_punctuation ===");
@@ -203,6 +243,8 @@ fn main() {
         }
         Err(e) => println!("Error reading file: {e}"),
     }
+
+    println!("\nAll examples completed successfully!");
 }
 ```
 
@@ -235,6 +277,8 @@ Text: "The quick brown fox jumps over the lazy dog"
 
 === file_to_string ===
 First line of Cargo.toml: [package]
+
+All examples completed successfully!
 ```
 
 
@@ -246,7 +290,6 @@ Our test suite uses a temporary file helper via the `tempfile` crate to verify t
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::io::Write;
 
     #[test]
@@ -258,7 +301,7 @@ mod tests {
             let mut f = fs::File::create(&file_path).unwrap();
             f.write_all(content.as_bytes()).unwrap();
         }
-        let got = file_to_string(file_path.to_str().unwrap()).unwrap();
+        let got = file_to_string(&file_path).unwrap();
         assert_eq!(got, content);
     }
 }
@@ -275,6 +318,6 @@ cargo test -p stringutils
 
 This might look like a humble set of utilities, but consider what you have just done: you have built the foundational layer of a complete NLP pipeline in a language that eliminates entire classes of bugs at compile time. The `trim_punctuation` function will work correctly on every Unicode script — Arabic, Chinese, emoji — without you writing a single special case, because `.is_alphanumeric()` is Unicode-aware. The `file_to_string` wrapper makes it impossible to use a file's contents without acknowledging that the file might not exist. The `node_name_from_uri` function will safely canonicalize URIs from knowledge graphs we have not even queried yet.
 
-These five functions will be invoked silently by the tokenizer in the next chapter, called explicitly in the SPARQL client later in the book, and they embody a design philosophy you will see throughout Rust AI code: state the invariants clearly, enforce them at the type level, and let the compiler check your work so you can focus on building the interesting parts.
+Each crate in this book is self-contained, so later chapters do not import these functions directly, but the same techniques (borrowing `&str` parameters, returning owned `String`s, Unicode-safe character handling with `.chars()` and `trim_matches`) reappear in the tokenizer, the entity recognizer, and the SPARQL client. They embody a design philosophy you will see throughout Rust AI code: state the invariants clearly, enforce them at the type level, and let the compiler check your work so you can focus on building the interesting parts.
 
 The interesting parts start now.

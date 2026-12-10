@@ -48,20 +48,33 @@ pub struct TokenizerBuilder {
 The builder holds two character sets:
 
 - **`delimiters`**: Characters that mark token boundaries. When the tokenizer encounters a delimiter, it flushes the current token and starts a new one. Some delimiters (like `(` and `)`) may themselves become tokens; others (like space) are just separators.
-- **`discard`**: Characters that are boundaries but should not become tokens themselves. A space is the canonical discard character — it ends a token but is not emitted as its own token.
+- **`discard`**: Characters that should never become tokens themselves. A space is the canonical discard character — it ends a token but is not emitted as its own token. Discard characters are also trimmed from the start and end of every token, which is how `'hello'` (in quotes) becomes `hello`.
+
+Notice that the apostrophe is in the discard set but *not* in the delimiter set. That means an apostrophe never splits a word, so contractions like `don't` and `I'm` stay whole, but quote marks around a word are still stripped.
 
 We initialize with sensible defaults:
 
 ```rust
+/// Default set of delimiter characters: each one ends the current token.
+///
+/// The apostrophe is deliberately *not* a delimiter, so contractions such
+/// as "don't" and "I'm" stay in one piece.
 const DEFAULT_DELIMITERS: &[char] = &[
-    ' ', '\t', '\n', '\r', '.', ',', ';', ':', '!', '"', '\'', '?', '/', '(', ')', '-', '<', '>',
+    ' ', '\t', '\n', '\r', '.', ',', ';', ':', '!', '"', '?', '/', '(', ')', '-', '<', '>',
 ];
 
+/// Characters that are thrown away rather than emitted as tokens. They are
+/// also trimmed from the start and end of every token, which is how a quoted
+/// word like `'hello'` becomes `hello`.
+///
+/// Delimiters that are *not* in this list (here `(` and `)`) are emitted as
+/// one-character tokens of their own.
 const DEFAULT_DISCARD: &[char] = &[
     ' ', '\t', '\n', '\r', ',', '"', '\'', '-', '<', '>', '.', '!', '?', ';', ':', '/',
 ];
 
 impl TokenizerBuilder {
+    /// Create a new builder with default delimiters and discard sets.
     pub fn new() -> Self {
         Self {
             delimiters: DEFAULT_DELIMITERS.to_vec(),
@@ -69,11 +82,13 @@ impl TokenizerBuilder {
         }
     }
 
+    /// Set custom delimiter characters.
     pub fn delimiters(&mut self, delims: &[char]) -> &mut Self {
         self.delimiters = delims.to_vec();
         self
     }
 
+    /// Set custom discard characters.
     pub fn discard(&mut self, disc: &[char]) -> &mut Self {
         self.discard = disc.to_vec();
         self
@@ -99,54 +114,47 @@ Let us walk through `tokenize` step by step:
 
 ```rust
 impl TokenizerBuilder {
+    /// Tokenize the input string with the configured delimiters.
+    ///
+    /// Delimiters in `discard` only split tokens; other delimiters are
+    /// also emitted as single-character tokens.
     pub fn tokenize(&self, input: &str) -> Vec<String> {
         let mut tokens = Vec::new();
         let mut current_token = String::new();
 
         for ch in input.chars() {
             if self.delimiters.contains(&ch) {
-                // End of current token — flush if non-empty
-                let trimmed = self.trim_discard(&current_token);
-                if !trimmed.is_empty() {
-                    tokens.push(trimmed);
-                }
+                // A delimiter ends the word we have been building up.
+                self.push_token(&mut tokens, &current_token);
                 current_token.clear();
-
-                // Some delimiters are kept as tokens (e.g., punctuation)
+                // Delimiters that are not discarded become tokens themselves.
                 if !self.discard.contains(&ch) {
-                    let s = ch.to_string();
-                    if !s.is_empty() {
-                        tokens.push(s);
-                    }
+                    tokens.push(ch.to_string());
                 }
             } else {
                 current_token.push(ch);
             }
         }
 
-        // Flush any remaining token after the loop ends
-        let trimmed = self.trim_discard(&current_token);
-        if !trimmed.is_empty() {
-            tokens.push(trimmed);
-        }
-
-        // Final filter: remove any tokens that consist entirely of discard chars
+        // Don't forget the last word if the input does not end in a delimiter.
+        self.push_token(&mut tokens, &current_token);
         tokens
-            .into_iter()
-            .filter(|t| !t.chars().all(|c| self.discard.contains(&c)))
-            .filter(|t| !t.is_empty())
-            .collect()
     }
 
-    fn trim_discard(&self, token: &str) -> String {
-        token
-            .trim_matches(|c: char| self.discard.contains(&c))
-            .to_string()
+    /// Trim discard characters from both ends of `token` and, if anything
+    /// is left, add it to `tokens`.
+    fn push_token(&self, tokens: &mut Vec<String>, token: &str) {
+        let trimmed = token.trim_matches(|c: char| self.discard.contains(&c));
+        if !trimmed.is_empty() {
+            tokens.push(trimmed.to_string());
+        }
     }
 }
 ```
 
-The algorithm is a single-pass character scanner with two modes: *accumulating* (appending characters to `current_token`) and *flushing* (emitting the accumulated token and possibly the delimiter itself). The two-step filter at the end cleans up edge cases where a token consists only of characters that should be discarded.
+The algorithm is a single-pass character scanner with two modes: *accumulating* (appending characters to `current_token`) and *flushing* (emitting the accumulated token and possibly the delimiter itself). The small helper `push_token` does the flushing: it trims discard characters from both ends of the token and only keeps the result if something is left. Putting that logic in one helper means the "end of a word" case inside the loop and the "last word in the input" case after the loop cannot drift apart.
+
+Note the parameter types in `push_token`: `tokens: &mut Vec<String>` is a *mutable borrow*, so the helper can push onto the caller's vector without taking ownership of it, while `token: &str` is a read-only borrow of the word being built.
 
 ### Rust Concept: Character Traversal with `chars()`
 
@@ -154,7 +162,7 @@ The loop `for ch in input.chars()` is the correct way to iterate over a Rust str
 
 The `.chars()` iterator decodes each UTF-8 sequence on the fly and yields Unicode scalar values (`char`). This means our tokenizer handles multilingual text — `café`, `Ångström`, `東京` — without any special-case logic, because `.is_alphanumeric()` and character comparison work correctly for all Unicode code points.
 
-At the end, the iterator pipeline `tokens.into_iter().filter(...).collect()` consumes the vector (note `into_iter()` moves out of `tokens`), applies two predicate filters, and collects the surviving tokens into a fresh `Vec<String>`. This is idiomatic functional-style Rust — the compiler generates the same optimized loop code it would for a hand-written `for` loop.
+The delimiter and discard sets are stored as `Vec<char>` and checked with `.contains(&ch)`. A linear scan sounds slow, but with fewer than twenty characters in each set it is as fast as a `HashSet` lookup and simpler to read.
 
 
 ## High-Level Convenience API
@@ -162,30 +170,53 @@ At the end, the iterator pipeline `tokens.into_iter().filter(...).collect()` con
 For standard text processing we expose simple free functions so callers do not need to touch the builder:
 
 ```rust
-/// Tokenize a string into a vector of words using default delimiters.
+/// Tokenize a string into a vector of word strings using default delimiters.
+///
+/// This is the main entry point, equivalent to CL `(myutils:tokenize-string str)`.
+///
+/// Splits on punctuation and whitespace, discards empty tokens and
+/// tokens consisting solely of discard characters.
+///
+/// # Examples
+///
+/// ```
+/// let tokens = texttoken::tokenize("Hello, world! How are you?");
+/// assert_eq!(tokens, vec!["Hello", "world", "How", "are", "you"]);
+/// ```
 pub fn tokenize(input: &str) -> Vec<String> {
     TokenizerBuilder::new().tokenize(input)
 }
 
-/// Tokenize preserving URI-safe delimiters (don't split on `/`, `?`, `=`).
+/// Tokenize a string but keep URI-safe delimiters (don't split on `/`, `?`, `=`).
+///
+/// Useful when the input may contain URLs that should not be broken apart.
+///
+/// # Examples
+///
+/// ```
+/// let tokens = texttoken::tokenize_keep_uri("Visit https://example.com/path today.");
+/// assert!(tokens.iter().any(|t| t.contains("https://example.com/path")));
+/// ```
 pub fn tokenize_keep_uri(input: &str) -> Vec<String> {
-    let uri_delimiters: Vec<char> = vec![
-        ' ', '\t', '\n', '\r', ',', ';', '(', ')',
-    ];
-    let uri_discard: Vec<char> = vec![' ', '\t', '\n', '\r', ','];
+    const URI_DELIMITERS: &[char] = &[' ', '\t', '\n', '\r', ',', ';', '(', ')'];
+    // '.', '!', and '?' are not delimiters here (URLs contain them), but they
+    // are trimmed from the ends of tokens so "today." becomes "today".
+    const URI_DISCARD: &[char] = &[' ', '\t', '\n', '\r', ',', '.', '!', '?', '"', '\''];
     TokenizerBuilder::new()
-        .delimiters(&uri_delimiters)
-        .discard(&uri_discard)
+        .delimiters(URI_DELIMITERS)
+        .discard(URI_DISCARD)
         .tokenize(input)
 }
 
-/// A convenience alias for `tokenize`.
+/// Convert a string into a `Vec<String>` of words (convenience wrapper around `tokenize`).
+///
+/// Equivalent to CL `(myutils:words-from-string str)`.
 pub fn words_from_string(input: &str) -> Vec<String> {
     tokenize(input)
 }
 ```
 
-The `tokenize_keep_uri` function deserves explanation. The default delimiter set includes `/`, `.`, `?`, and `=` — characters that commonly appear at word boundaries in prose but are structural parts of a URL. When processing web pages, news articles, or technical documentation, standard tokenization shreds URLs into meaningless fragments. `tokenize_keep_uri` shrinks the delimiter set to only whitespace, commas, and parentheses, so a URL like `https://example.com/path?q=rust` passes through as a single token and can be matched against known domains or stored as a semantic unit.
+The `tokenize_keep_uri` function deserves explanation. The default delimiter set includes `/`, `.`, `?`, and `=` — characters that commonly appear at word boundaries in prose but are structural parts of a URL. When processing web pages, news articles, or technical documentation, standard tokenization shreds URLs into meaningless fragments. `tokenize_keep_uri` shrinks the delimiter set to only whitespace, commas, semicolons, and parentheses, so a URL like `https://example.com/path?q=rust` passes through as a single token and can be matched against known domains or stored as a semantic unit. Sentence punctuation such as `.` and `?` is in its discard set, so it is still trimmed from the *ends* of tokens (`today.` becomes `today`) while the `.` and `?` inside the URL are kept.
 
 This distinction matters in real applications. A document classifier trained on news articles will receive far more accurate URL signals if URLs are kept intact. A knowledge base navigator (like the one built later in this book) benefits from keeping entity URLs whole so they can be displayed and linked.
 
@@ -200,13 +231,36 @@ fn main() {
     println!("=== Basic tokenization ===");
     let text = "The cat sat on the mat. It was a sunny day!";
     let tokens = tokenize(text);
-    println!("Input:  \"{text}\"\nTokens: {tokens:?}\n");
+    println!("Input:  \"{text}\"");
+    println!("Tokens: {tokens:?}\n");
+
+    // === Punctuation handling ===
+    println!("=== Punctuation handling ===");
+    let text = "Hello, world! How are you? I'm fine (thanks).";
+    let tokens = tokenize(text);
+    println!("Input:  \"{text}\"");
+    println!("Tokens: {tokens:?}\n");
+
+    // === Unicode support ===
+    println!("=== Unicode support ===");
+    let text = "café résumé naïve";
+    let tokens = tokenize(text);
+    println!("Input:  \"{text}\"");
+    println!("Tokens: {tokens:?}\n");
 
     // === URI-preserving tokenization ===
     println!("=== URI-preserving tokenization ===");
     let text = "Visit https://example.com/path?q=rust today.";
     let tokens = tokenize_keep_uri(text);
-    println!("Input:  \"{text}\"\nTokens: {tokens:?}\n");
+    println!("Input:  \"{text}\"");
+    println!("Tokens: {tokens:?}\n");
+
+    // === words_from_string ===
+    println!("=== words_from_string ===");
+    let text = "President Bush went to China.";
+    let words = words_from_string(text);
+    println!("Input: \"{text}\"");
+    println!("Words: {words:?}\n");
 
     // === Custom builder ===
     println!("=== Custom TokenizerBuilder ===");
@@ -214,7 +268,10 @@ fn main() {
         .delimiters(&[' ', '|', ','])
         .discard(&[' ', ','])
         .tokenize("one|two,three four");
-    println!("Input:  \"one|two,three four\"\nTokens: {tokens:?}");
+    println!("Input:  \"one|two,three four\"");
+    println!("Tokens: {tokens:?}");
+
+    println!("\nAll examples completed successfully!");
 }
 ```
 
@@ -226,13 +283,27 @@ $ cargo run --example example -p texttoken
 Input:  "The cat sat on the mat. It was a sunny day!"
 Tokens: ["The", "cat", "sat", "on", "the", "mat", "It", "was", "a", "sunny", "day"]
 
+=== Punctuation handling ===
+Input:  "Hello, world! How are you? I'm fine (thanks)."
+Tokens: ["Hello", "world", "How", "are", "you", "I'm", "fine", "(", "thanks", ")"]
+
+=== Unicode support ===
+Input:  "café résumé naïve"
+Tokens: ["café", "résumé", "naïve"]
+
 === URI-preserving tokenization ===
 Input:  "Visit https://example.com/path?q=rust today."
 Tokens: ["Visit", "https://example.com/path?q=rust", "today"]
 
+=== words_from_string ===
+Input: "President Bush went to China."
+Words: ["President", "Bush", "went", "to", "China"]
+
 === Custom TokenizerBuilder ===
 Input:  "one|two,three four"
 Tokens: ["one", "|", "two", "three", "four"]
+
+All examples completed successfully!
 ```
 
 Notice that `|` appears as a token in the custom builder example because it is in the delimiter set but not the discard set — it marks a boundary and is itself preserved. Comma is in both sets, so it marks a boundary but is discarded. This two-set design gives fine-grained control that a single "split on these characters" approach cannot provide.

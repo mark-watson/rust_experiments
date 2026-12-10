@@ -4,7 +4,7 @@ fn main() {
     println!("Starting webkit-rust Hello World example...");
 
     // Create a 600x400 window
-    let mut app = WebKitApp::new("Hello webkit-rust", 600, 400);
+    let app = WebKitApp::new("Hello webkit-rust", 600, 400);
 
     // Beautiful inline HTML styled with glassmorphism and modern gradients
     let html = r#"<!DOCTYPE html>

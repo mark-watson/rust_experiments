@@ -44,28 +44,38 @@ The crate defines a typed error enum covering all the ways the navigator can fai
 ```rust
 #[derive(Debug)]
 pub enum KbnError {
+    /// HTTP-level error from reqwest
     Http(reqwest::Error),
+    /// JSON serialization/deserialization error
     Json(serde_json::Error),
+    /// Missing API key
     MissingApiKey,
+    /// The API response didn't contain usable text
     NoContent(String),
 }
 
 impl fmt::Display for KbnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            KbnError::Http(e) => write!(f, "HTTP error: {e}"),
+            KbnError::Http(e) => {
+                // Include the underlying causes ("connection refused", ...),
+                // which the top-level reqwest message leaves out.
+                write!(f, "HTTP error: {e}")?;
+                let mut cause = std::error::Error::source(e);
+                while let Some(c) = cause {
+                    write!(f, ": {c}")?;
+                    cause = c.source();
+                }
+                Ok(())
+            }
             KbnError::Json(e) => write!(f, "JSON error: {e}"),
-            KbnError::MissingApiKey =>
-                write!(f, "GOOGLE_API_KEY environment variable is not set"),
+            KbnError::MissingApiKey => {
+                write!(f, "GOOGLE_API_KEY environment variable is not set")
+            }
             KbnError::NoContent(msg) => write!(f, "No content in response: {msg}"),
         }
     }
 }
-
-impl std::error::Error for KbnError {}
-
-impl From<reqwest::Error> for KbnError { fn from(err: reqwest::Error) -> Self { KbnError::Http(err) } }
-impl From<serde_json::Error> for KbnError { fn from(err: serde_json::Error) -> Self { KbnError::Json(err) } }
 ```
 
 The `MissingApiKey` variant is important for user experience: instead of a cryptic deserialization error when the API key is absent, the user sees a clear message naming exactly what environment variable to set. This is a common professional pattern — distinguish configuration errors (fixable before the program runs) from runtime errors (fixable by retrying or changing input).
@@ -119,52 +129,77 @@ struct GeminiClient {
 }
 
 impl GeminiClient {
+    /// Create a new client, reading `GOOGLE_API_KEY` from the environment.
     fn new() -> Result<Self, KbnError> {
-        let api_key = std::env::var("GOOGLE_API_KEY").map_err(|_| KbnError::MissingApiKey)?;
+        let api_key = std::env::var("GOOGLE_API_KEY").unwrap_or_default();
+        Self::with_api_key(api_key)
+    }
+
+    /// Create a client from an explicit key (no environment access,
+    /// so it is unit-testable without mutating process state).
+    fn with_api_key(api_key: impl Into<String>) -> Result<Self, KbnError> {
+        let api_key = api_key.into();
         if api_key.is_empty() {
             return Err(KbnError::MissingApiKey);
         }
+
         Ok(Self {
             api_key,
             model: "gemini-2.5-flash".to_string(),
-            client: reqwest::blocking::Client::new(),
+            client: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .build()?,
         })
     }
 
+    /// Send a user prompt to Gemini and return the text of the response.
+    ///
+    /// This mirrors the Common Lisp `get-gemini-chat-completion` function.
     fn chat_completion(&self, user_prompt: &str) -> Result<String, KbnError> {
         let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-            self.model, self.api_key
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+            self.model
         );
 
         let request_body = GenerateContentRequest {
             contents: vec![Content {
                 role: Some("user".to_string()),
-                parts: vec![Part { text: user_prompt.to_string() }],
+                parts: vec![Part {
+                    text: user_prompt.to_string(),
+                }],
             }],
         };
 
         let response: GenerateContentResponse = self
             .client
             .post(&url)
-            .header("Content-Type", "application/json")
+            // Send the key in a header, not in the URL: reqwest includes the
+            // URL in its error messages, which would print the key.
+            .header("x-goog-api-key", &self.api_key)
             .json(&request_body)
             .send()?
+            .error_for_status()?
             .json()?;
 
-        response
+        // Extract the text from the first candidate's content.
+        let text = response
             .candidates
             .as_ref()
             .and_then(|candidates| candidates.first())
             .and_then(|candidate| candidate.content.as_ref())
             .and_then(|content| content.parts.first())
-            .map(|part| part.text.clone())
-            .ok_or_else(|| KbnError::NoContent(
-                "Gemini API response contained no candidate text".into()
-            ))
+            .map(|part| part.text.clone());
+
+        text.ok_or_else(|| {
+            KbnError::NoContent("Gemini API response contained no candidate text".into())
+        })
     }
 }
 ```
+
+Two details in `chat_completion` are worth noticing. First, the API key travels in the `x-goog-api-key` HTTP header rather than as a `?key=...` parameter in the URL. Both work with the Gemini API, but `reqwest` includes the request URL in its error messages, so a key in the URL would be printed to the terminal (and possibly to logs) the first time a request failed. Keep secrets out of URLs. Second, `.error_for_status()?` turns an HTTP error status (for example 400 for a bad request or 403 for an invalid key) into an `Err` before we try to parse the body.
+
+Splitting construction into `new` (which reads the environment) and `with_api_key` (which takes the key as an argument) makes the client testable: unit tests can call `with_api_key("")` to check the missing-key error without modifying the process's environment variables.
 
 The `chat_completion` method's final expression is a chain of `Option` operations navigating from the top-level response down to the text of the first content part. Each `.and_then` continues only if the previous step succeeded; `.ok_or_else` converts the final `Option` to a `Result`. The nesting in the Gemini API response (response → candidates → first candidate → content → parts → first part → text) is deep, and this chain handles it without any nesting of `match` or `if let` blocks.
 
@@ -174,6 +209,9 @@ The `chat_completion` method's final expression is a chain of `Option` operation
 The navigator needs two simple text-processing functions: one to split user input into tokens (for normalizing various separator styles), and one to extract valid integer indices from a space-separated number list:
 
 ```rust
+/// Parse a space/comma/tab-separated string into tokens.
+///
+/// This is the Rust equivalent of the Common Lisp `tokenize-string` function.
 fn tokenize_string(input: &str) -> Vec<&str> {
     input
         .split(|c: char| c.is_whitespace() || c == ',')
@@ -181,10 +219,15 @@ fn tokenize_string(input: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Extract valid entity numbers from a user's input string.
+///
+/// Entity lists shown to the user are 1-based, so `0` is dropped along
+/// with non-numeric tokens.
 fn parse_selection_indices(input: &str) -> Vec<usize> {
     tokenize_string(input)
         .iter()
         .filter_map(|token| token.parse::<usize>().ok())
+        .filter(|&n| n > 0)
         .collect()
 }
 ```
@@ -195,61 +238,126 @@ fn parse_selection_indices(input: &str) -> Vec<usize> {
 ## The Interactive Pipeline
 
 ```rust
+/// Print a prompt and read one line from stdin, trimmed.
+///
+/// Returns `None` at end of input (Ctrl-D, or the end of piped input),
+/// which `read_line` signals by reading 0 bytes.
+fn prompt_line(prompt: &str) -> Option<String> {
+    print!("{prompt}");
+    // `print!` doesn't end with a newline, so flush to show the prompt now.
+    io::stdout().flush().ok()?;
+
+    let mut buf = String::new();
+    match io::stdin().read_line(&mut buf) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(buf.trim().to_string()),
+    }
+}
+
+/// Main user interface loop for the Knowledge Base Navigator.
+///
+/// This is the Rust equivalent of the Common Lisp `kbn-ui` function.
+/// It runs a two-stage LLM pipeline:
+///
+/// 1. Entity extraction — ask Gemini to identify entities from user text
+/// 2. Deep retrieval — ask Gemini for detailed facts on selected entities
 fn kbn_ui() -> Result<(), KbnError> {
     let gemini = GeminiClient::new()?;
 
     loop {
-        print!("Enter entity names or a descriptive sentence (or 'quit'):\n> ");
-        io::stdout().flush().unwrap();
-        let prompt = read_line_trimmed();
+        println!();
+        println!("============= GEMINI KNOWLEDGE BASE NAVIGATOR =============");
+        println!();
+        let Some(prompt) = prompt_line(
+            "Enter entity names separated by space or a descriptive sentence (or type 'quit' to exit):\n> ",
+        ) else {
+            println!("\nGoodbye!");
+            return Ok(()); // end of input
+        };
 
-        if prompt.eq_ignore_ascii_case("quit") { return Ok(()); }
-        if prompt.is_empty() { continue; }
+        if prompt.eq_ignore_ascii_case("quit") || prompt.eq_ignore_ascii_case("q") {
+            println!("Goodbye!");
+            return Ok(());
+        }
+
+        if prompt.is_empty() {
+            continue;
+        }
 
         // --- Stage 1: Entity Extraction ---
+        println!();
+        println!("[Extracting entities using Gemini 2.5 Flash...]");
+
         let extract_prompt = format!(
             "Analyze the following user text: \"{prompt}\".\n\
              Identify potential encyclopedic entities (people, companies, countries, \
              cities, products, concepts, etc.) mentioned.\n\
-             Return them as a neatly formatted numbered list (1., 2., 3., etc.) \
-             with a short 1-sentence description for each.\n\
-             DO NOT return any other conversational text, ONLY the numbered list."
+             Categorize them if necessary. Return them as a neatly formatted numbered \
+             list (1., 2., 3., etc.) with a short 1-sentence description for each.\n\
+             DO NOT return any other conversational text, ONLY the numbered list so \
+             the user can see their options."
         );
 
-        let entity_list_text = gemini.chat_completion(&extract_prompt)?;
+        let entity_list_text = match gemini.chat_completion(&extract_prompt) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("\n[Error getting entity list from Gemini: {e}. Please try again.]");
+                continue;
+            }
+        };
 
-        println!("\n--- IDENTIFIED ENTITIES ---");
+        println!();
+        println!("--- IDENTIFIED ENTITIES ---");
         println!("{entity_list_text}");
         println!("---------------------------");
 
         // --- Stage 2: User Selection & Deep Retrieval ---
-        print!("\nEnter entity numbers for detailed information:\n> ");
-        io::stdout().flush().unwrap();
-        let selection_line = read_line_trimmed();
+        let Some(selection_line) = prompt_line(
+            "\nEnter the numbers of the entities you want detailed information for (space separated):\n> ",
+        ) else {
+            println!("\nGoodbye!");
+            return Ok(()); // end of input
+        };
         let indices = parse_selection_indices(&selection_line);
 
-        if indices.is_empty() { continue; }
+        if indices.is_empty() {
+            println!("\n[No valid selections made. Skipping to next prompt.]");
+            continue;
+        }
 
-        let indices_joined = indices.iter()
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+        println!("\n[Fetching detailed facts and relationships for selected entities...]");
+
+        let indices_str: Vec<String> = indices.iter().map(|i| i.to_string()).collect();
+        let indices_joined = indices_str.join(", ");
 
         let detail_prompt = format!(
-            "Review this numbered list:\n{entity_list_text}\n\n\
-             The user selected: {indices_joined}.\n\
-             For each selected entity, provide detailed encyclopedic information \
-             (birth/founding, description, key facts, relationships).\n\
-             Then summarize any known relationships among the selected entities."
+            "Review this numbered list of entities:\n{entity_list_text}\n\n\
+             The user has specifically selected the following entity numbers from the \
+             list: {indices_joined}.\n\
+             Task 1: For each selected entity, generate detailed, factual, encyclopedic \
+             information (like birth place, description, and relationships for people; \
+             industry, net income, description, relationships for companies; and similar \
+             DBpedia-level details for countries, cities, or products).\n\
+             Task 2: Evaluate ALL the selected entities collectively and explicitly \
+             summarize any known relationships, associations, or historical connections \
+             among them.\n\
+             Format the output carefully with clean section headers and bullet points."
         );
 
         match gemini.chat_completion(&detail_prompt) {
-            Ok(details_text) => println!("\n{details_text}"),
-            Err(e) => eprintln!("\n[Error: {e}]"),
+            Ok(details_text) => {
+                println!();
+                println!("{details_text}");
+            }
+            Err(e) => {
+                eprintln!("\n[Error getting detailed information from Gemini: {e}]");
+            }
         }
     }
 }
 ```
+
+`prompt_line` returns `Option<String>`: `Some(line)` normally, and `None` at end of input. When stdin is closed (the user presses Ctrl-D, or input was piped from a file that has run out), `read_line` reads 0 bytes and returns `Ok(0)`. A naive loop that treated that as an empty line would `continue` forever, printing the banner in an endless loop. The `let Some(prompt) = prompt_line(...) else { ... };` syntax (*let-else*) handles this neatly: if the pattern doesn't match, the `else` block runs and must leave the function or loop, here by returning `Ok(())`.
 
 The Stage 1 prompt is carefully engineered. The instruction "DO NOT return any other conversational text, ONLY the numbered list" is essential — without it, Gemini might add preamble like "Certainly! Here are the entities I found..." which would confuse the display and make the numbered list harder to parse. This is prompt engineering: telling the model not just what to produce, but what to withhold.
 

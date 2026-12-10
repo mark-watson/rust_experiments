@@ -113,7 +113,10 @@ impl WebKitApp {
 
     /// Starts the application's Cocoa event runloop.
     /// Blocks the main thread until the window is closed or `quit` is requested.
-    pub fn run(&mut self) {
+    ///
+    /// Takes `&self`: while the runloop runs, the bridge callback reads the
+    /// handler table through a shared reference, so no `&mut` may be live.
+    pub fn run(&self) {
         unsafe {
             wkrst_run(self.inner.handle);
         }
@@ -211,8 +214,10 @@ unsafe extern "C" fn bridge_dispatch(
         return std::ptr::null();
     }
 
-    // Cast the userdata back to the stable WebKitAppInner reference
-    let inner = &mut *(userdata as *mut WebKitAppInner);
+    // Cast the userdata back to the WebKitAppInner it points to. A shared
+    // (`&`) reference is all we need to look up a handler, and it is the
+    // only kind that is sound here: `run(&self)` is also borrowing the app.
+    let inner = &*(userdata as *const WebKitAppInner);
 
     // Read the strings from raw pointers safely
     let cmd_str = CStr::from_ptr(command).to_string_lossy().into_owned();

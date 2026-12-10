@@ -1,5 +1,16 @@
 use mazesearch::{bfs, dfs, Graph};
 
+/// Print a path using the graph's node labels, e.g. "A → B → C".
+fn print_path(g: &Graph, path: Option<Vec<usize>>) {
+    match path {
+        Some(path) => {
+            let labels: Vec<&str> = path.iter().map(|&i| g.labels[i].as_str()).collect();
+            println!("Path: {} (length {})", labels.join(" → "), path.len() - 1);
+        }
+        None => println!("No path found"),
+    }
+}
+
 fn main() {
     // Build a sample graph:
     //
@@ -28,23 +39,11 @@ fn main() {
 
     // === BFS ===
     println!("=== Breadth-First Search (A → F) ===");
-    match bfs(&g, 0, 5) {
-        Some(path) => {
-            let labels: Vec<&str> = path.iter().map(|&i| g.labels[i].as_str()).collect();
-            println!("Path: {} (length {})", labels.join(" → "), path.len() - 1);
-        }
-        None => println!("No path found"),
-    }
+    print_path(&g, bfs(&g, 0, 5));
 
     // === DFS ===
     println!("\n=== Depth-First Search (A → F) ===");
-    match dfs(&g, 0, 5) {
-        Some(path) => {
-            let labels: Vec<&str> = path.iter().map(|&i| g.labels[i].as_str()).collect();
-            println!("Path: {} (length {})", labels.join(" → "), path.len() - 1);
-        }
-        None => println!("No path found"),
-    }
+    print_path(&g, dfs(&g, 0, 5));
 
     // === Disconnected graph ===
     println!("\n=== Disconnected graph ===");

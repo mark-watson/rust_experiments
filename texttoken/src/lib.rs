@@ -19,12 +19,20 @@
 //! assert_eq!(tokens, vec!["The", "cat", "sat", "on", "the", "mat"]);
 //! ```
 
-/// Default set of delimiter characters for tokenization.
+/// Default set of delimiter characters: each one ends the current token.
+///
+/// The apostrophe is deliberately *not* a delimiter, so contractions such
+/// as "don't" and "I'm" stay in one piece.
 const DEFAULT_DELIMITERS: &[char] = &[
-    ' ', '\t', '\n', '\r', '.', ',', ';', ':', '!', '"', '\'', '?', '/', '(', ')', '-', '<', '>',
+    ' ', '\t', '\n', '\r', '.', ',', ';', ':', '!', '"', '?', '/', '(', ')', '-', '<', '>',
 ];
 
-/// Characters to discard entirely (not kept as tokens).
+/// Characters that are thrown away rather than emitted as tokens. They are
+/// also trimmed from the start and end of every token, which is how a quoted
+/// word like `'hello'` becomes `hello`.
+///
+/// Delimiters that are *not* in this list (here `(` and `)`) are emitted as
+/// one-character tokens of their own.
 const DEFAULT_DISCARD: &[char] = &[
     ' ', '\t', '\n', '\r', ',', '"', '\'', '-', '<', '>', '.', '!', '?', ';', ':', '/',
 ];
@@ -58,7 +66,9 @@ pub fn tokenize(input: &str) -> Vec<String> {
 /// ```
 pub fn tokenize_keep_uri(input: &str) -> Vec<String> {
     const URI_DELIMITERS: &[char] = &[' ', '\t', '\n', '\r', ',', ';', '(', ')'];
-    const URI_DISCARD: &[char] = &[' ', '\t', '\n', '\r', ','];
+    // '.', '!', and '?' are not delimiters here (URLs contain them), but they
+    // are trimmed from the ends of tokens so "today." becomes "today".
+    const URI_DISCARD: &[char] = &[' ', '\t', '\n', '\r', ',', '.', '!', '?', '"', '\''];
     TokenizerBuilder::new()
         .delimiters(URI_DELIMITERS)
         .discard(URI_DISCARD)
@@ -123,26 +133,16 @@ impl TokenizerBuilder {
     /// Delimiters in `discard` only split tokens; other delimiters are
     /// also emitted as single-character tokens.
     pub fn tokenize(&self, input: &str) -> Vec<String> {
-        use std::collections::HashSet;
-        let delimiters: HashSet<char> = self.delimiters.iter().copied().collect();
-        let discard: HashSet<char> = self.discard.iter().copied().collect();
-        let trim = |token: &str| {
-            token
-                .trim_matches(|c: char| discard.contains(&c))
-                .to_string()
-        };
-
         let mut tokens = Vec::new();
         let mut current_token = String::new();
 
         for ch in input.chars() {
-            if delimiters.contains(&ch) {
-                let trimmed = trim(&current_token);
-                if !trimmed.is_empty() {
-                    tokens.push(trimmed);
-                }
+            if self.delimiters.contains(&ch) {
+                // A delimiter ends the word we have been building up.
+                self.push_token(&mut tokens, &current_token);
                 current_token.clear();
-                if !discard.contains(&ch) {
+                // Delimiters that are not discarded become tokens themselves.
+                if !self.discard.contains(&ch) {
                     tokens.push(ch.to_string());
                 }
             } else {
@@ -150,15 +150,18 @@ impl TokenizerBuilder {
             }
         }
 
-        let trimmed = trim(&current_token);
-        if !trimmed.is_empty() {
-            tokens.push(trimmed);
-        }
-
+        // Don't forget the last word if the input does not end in a delimiter.
+        self.push_token(&mut tokens, &current_token);
         tokens
-            .into_iter()
-            .filter(|t| !t.chars().all(|c| discard.contains(&c)))
-            .collect()
+    }
+
+    /// Trim discard characters from both ends of `token` and, if anything
+    /// is left, add it to `tokens`.
+    fn push_token(&self, tokens: &mut Vec<String>, token: &str) {
+        let trimmed = token.trim_matches(|c: char| self.discard.contains(&c));
+        if !trimmed.is_empty() {
+            tokens.push(trimmed.to_string());
+        }
     }
 }
 
@@ -234,6 +237,27 @@ mod tests {
     fn test_unicode() {
         let tokens = tokenize("café résumé naïve");
         assert_eq!(tokens, vec!["café", "résumé", "naïve"]);
+    }
+
+    #[test]
+    fn test_contractions_and_quotes() {
+        assert_eq!(
+            tokenize("I'm sure they don't."),
+            vec!["I'm", "sure", "they", "don't"]
+        );
+        assert_eq!(
+            tokenize("He said 'hello' (twice)"),
+            vec!["He", "said", "hello", "(", "twice", ")"]
+        );
+    }
+
+    #[test]
+    fn test_keep_uri_trims_sentence_punctuation() {
+        let tokens = tokenize_keep_uri("Visit https://example.com/path?q=rust today.");
+        assert_eq!(
+            tokens,
+            vec!["Visit", "https://example.com/path?q=rust", "today"]
+        );
     }
 
     #[test]

@@ -53,15 +53,46 @@ pub enum SparqlError {
 impl fmt::Display for SparqlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SparqlError::Http(e) => write!(f, "HTTP error: {e}"),
+            SparqlError::Http(e) => {
+                write!(f, "HTTP error: ")?;
+                write_with_causes(f, e)
+            }
             SparqlError::Json(e) => write!(f, "JSON parse error: {e}"),
             SparqlError::ParseError(msg) => write!(f, "SPARQL parse error: {msg}"),
         }
     }
 }
 
-impl std::error::Error for SparqlError {}
+/// Write `err` followed by each of its underlying causes, separated by
+/// `": "`.
+///
+/// `reqwest` errors are layered: the top-level message ("error sending
+/// request") rarely says *why*. The real cause ("connection refused", a TLS
+/// failure, ...) is found by following `source()` down the chain.
+fn write_with_causes(f: &mut fmt::Formatter<'_>, err: &dyn std::error::Error) -> fmt::Result {
+    write!(f, "{err}")?;
+    let mut cause = err.source();
+    while let Some(c) = cause {
+        write!(f, ": {c}")?;
+        cause = c.source();
+    }
+    Ok(())
+}
 
+impl std::error::Error for SparqlError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SparqlError::Http(e) => Some(e),
+            SparqlError::Json(e) => Some(e),
+            SparqlError::ParseError(_) => None,
+        }
+    }
+}
+
+/// # Rust Concept: `From` trait for `?` operator
+///
+/// Implementing `From<reqwest::Error>` for `SparqlError` allows using `?`
+/// to automatically convert HTTP errors into our custom error type.
 impl From<reqwest::Error> for SparqlError {
     fn from(err: reqwest::Error) -> Self {
         SparqlError::Http(err)
@@ -93,33 +124,96 @@ pub type SparqlRow = HashMap<String, String>;
 The DBpedia and Wikidata endpoints each have their own URL formats, but both return SPARQL 1.1 JSON results:
 
 ```rust
+/// Query the DBpedia SPARQL endpoint.
+///
+/// Returns a vector of result rows, each being a map of variable → value.
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// let results = sparqlclient::dbpedia_query(
+///     "SELECT ?s ?p WHERE { ?s ?p \"Berlin\"@en } LIMIT 3"
+/// ).unwrap();
+/// ```
 pub fn dbpedia_query(query: &str) -> Result<Vec<SparqlRow>, SparqlError> {
-    let encoded = urlencoding::encode(query);
-    let url = format!("https://dbpedia.org/sparql?query={encoded}&format=json");
-    execute_sparql_get(&url)
+    execute_sparql_get(&build_query_url("https://dbpedia.org/sparql", query))
 }
 
+/// Query the Wikidata SPARQL endpoint.
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// let results = sparqlclient::wikidata_query(
+///     "SELECT ?s ?p WHERE { ?s ?p \"Bill Gates\"@en } LIMIT 3"
+/// ).unwrap();
+/// ```
 pub fn wikidata_query(query: &str) -> Result<Vec<SparqlRow>, SparqlError> {
-    let encoded = urlencoding::encode(query);
-    let url = format!(
-        "https://query.wikidata.org/bigdata/namespace/wdq/sparql?query={encoded}&format=json"
-    );
-    execute_sparql_get(&url)
+    execute_sparql_get(&build_query_url(
+        "https://query.wikidata.org/bigdata/namespace/wdq/sparql",
+        query,
+    ))
 }
 
-fn execute_sparql_get(url: &str) -> Result<Vec<SparqlRow>, SparqlError> {
-    // Public endpoints block requests that don't identify themselves with a User-Agent
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("RustSparqlClient/0.1")
-        .build()?;
+/// Query a custom SPARQL endpoint (e.g., local Fuseki/Stardog).
+///
+/// # Arguments
+///
+/// - `endpoint`: Base URL of the SPARQL endpoint
+/// - `query`: SPARQL query string
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// let results = sparqlclient::custom_query(
+///     "http://localhost:3030/dataset/sparql",
+///     "SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 5"
+/// ).unwrap();
+/// ```
+pub fn custom_query(endpoint: &str, query: &str) -> Result<Vec<SparqlRow>, SparqlError> {
+    execute_sparql_get(&build_query_url(endpoint, query))
+}
 
-    let response = client.get(url).send()?;
-    let body = response.text()?;
+/// Build a GET URL for a SPARQL endpoint, appending the encoded query.
+///
+/// Uses `&` instead of `?` when the endpoint already carries a query string.
+fn build_query_url(endpoint: &str, query: &str) -> String {
+    let encoded = urlencoding::encode(query);
+    let sep = if endpoint.contains('?') { '&' } else { '?' };
+    format!("{endpoint}{sep}query={encoded}&format=json")
+}
+
+/// Shared HTTP client: building one `Client` per request would throw away
+/// connection pooling on every call.
+fn http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .user_agent("RustSparqlClient/0.1")
+            .build()
+            .expect("failed to build HTTP client")
+    })
+}
+
+/// Execute a SPARQL GET request and parse the JSON response.
+///
+/// # Rust Concept: `reqwest` blocking client
+///
+/// `reqwest::blocking` provides a synchronous HTTP client.
+/// For async code, you'd use `reqwest::Client` with `tokio`.
+fn execute_sparql_get(url: &str) -> Result<Vec<SparqlRow>, SparqlError> {
+    let body = http_client().get(url).send()?.error_for_status()?.text()?;
     parse_sparql_json(&body)
 }
 ```
 
 The `urlencoding::encode` call is essential: SPARQL queries contain spaces, newlines, braces, and other characters that would corrupt a URL if embedded literally. URL encoding converts these to percent-encoded sequences (`%20`, `%0A`, `%7B`) that HTTP infrastructure transmits safely. Without this encoding, complex SPARQL queries would silently produce malformed requests and mysterious errors.
+
+`build_query_url` is shared by all three public functions. It picks `&` instead of `?` as the separator when the endpoint URL already has a query string (for example `.../sparql?default-graph-uri=X`), so we never produce a URL with two `?` characters.
+
+`http_client` uses the same `OnceLock` pattern we saw for lexicons in earlier chapters, this time for a `reqwest::blocking::Client`. A `Client` keeps a pool of open connections, so building it once and reusing it makes repeated queries faster than creating a new client per request. In `execute_sparql_get`, `error_for_status()?` turns an HTTP error status such as 400 (a malformed query) or 429 (rate limited) into an `Err`, instead of trying to parse an HTML error page as JSON.
+
+The `Display` implementation for `SparqlError::Http` prints the whole chain of underlying causes via `write_with_causes`. `reqwest`'s top-level message, "error sending request for url (...)", hides the actual reason (DNS failure, connection refused, TLS problem), which is only found by walking `source()`. Printing the full chain makes network problems far easier to diagnose.
 
 The `User-Agent` header requirement is real-world behavior of public endpoints: Wikidata in particular rate-limits and blocks requests that do not identify their client. Providing a descriptive user agent string is good HTTP citizenship and prevents your queries from being blocked.
 
@@ -181,46 +275,52 @@ We extract only the `"value"` field from each binding object, discarding `"type"
 ## Running the Example
 
 ```rust
-use sparqlclient::{dbpedia_query, wikidata_query};
+use sparqlclient::{dbpedia_query, wikidata_query, SparqlError, SparqlRow};
+
+/// Print query results, or the error if the query failed.
+///
+/// Each row is a `HashMap`, whose iteration order is random, so we sort the
+/// variable names to get the same output every run.
+fn print_results(results: Result<Vec<SparqlRow>, SparqlError>) {
+    match results {
+        Ok(rows) => {
+            println!("Found {} results:", rows.len());
+            for (i, row) in rows.iter().enumerate() {
+                println!("  [{i}]");
+                let mut vars: Vec<&String> = row.keys().collect();
+                vars.sort();
+                for var in vars {
+                    println!("    {var}: {}", row[var]);
+                }
+            }
+        }
+        Err(e) => println!("Query error: {e}"),
+    }
+}
 
 fn main() {
     // === DBpedia Query ===
     println!("=== DBpedia Query ===\n");
-    let query = "SELECT ?s ?p WHERE { ?s ?p \"Berlin\"@en } LIMIT 3";
-    println!("Query: {query}\n");
 
-    match dbpedia_query(query) {
-        Ok(results) => {
-            for (i, row) in results.iter().enumerate() {
-                println!("  [{i}]");
-                for (var, val) in row {
-                    println!("    {var}: {val}");
-                }
-            }
-        }
-        Err(e) => println!("DBpedia error: {e}"),
-    }
+    let query = "SELECT ?s ?p WHERE { ?s ?p \"Berlin\"@en } LIMIT 5";
+    println!("Query: {query}\n");
+    print_results(dbpedia_query(query));
 
     // === Wikidata Query ===
     println!("\n=== Wikidata Query ===\n");
+
+    // Humans (Q5) with citizenship Germany (Q183) and occupation
+    // computer scientist (Q82594).
     let query = r#"SELECT ?item ?itemLabel WHERE {
   ?item wdt:P31 wd:Q5;
         wdt:P27 wd:Q183;
         wdt:P106 wd:Q82594.
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-} LIMIT 3"#;
+} LIMIT 5"#;
+    println!("Query: (German computer scientists, limit 5)\n");
+    print_results(wikidata_query(query));
 
-    match wikidata_query(query) {
-        Ok(results) => {
-            for (i, row) in results.iter().enumerate() {
-                println!("  [{i}]");
-                for (var, val) in row {
-                    println!("    {var}: {val}");
-                }
-            }
-        }
-        Err(e) => println!("Wikidata error: {e}"),
-    }
+    println!("\nAll examples completed successfully!");
 }
 ```
 
@@ -232,28 +332,55 @@ Run it with an active internet connection:
 $ cargo run --example example -p sparqlclient
 === DBpedia Query ===
 
-Found 3 results:
+Query: SELECT ?s ?p WHERE { ?s ?p "Berlin"@en } LIMIT 5
+
+Found 5 results:
   [0]
-    s: http://dbpedia.org/resource/Berlin
-    p: http://www.w3.org/2000/01/rdf-schema#label
+    p: http://www.w3.org/2004/02/skos/core#prefLabel
+    s: http://dbpedia.org/resource/Category:Berlin
   [1]
-    s: http://dbpedia.org/resource/Berlin_capital
-    p: http://dbpedia.org/ontology/wikiPageRedirects
+    p: http://xmlns.com/foaf/0.1/nick
+    s: http://dbpedia.org/resource/9th_Guards_Artillery_Brigade
+  [2]
+    p: http://xmlns.com/foaf/0.1/name
+    s: http://dbpedia.org/resource/SS_Arabic_(1920)
+  [3]
+    p: http://xmlns.com/foaf/0.1/name
+    s: http://dbpedia.org/resource/Long-a-Coming_Depot
+  [4]
+    p: http://xmlns.com/foaf/0.1/name
+    s: http://dbpedia.org/resource/Berlin_(Seedorf)
 
 === Wikidata Query ===
 
-Found 3 results:
+Query: (German computer scientists, limit 5)
+
+Found 5 results:
   [0]
-    item: http://www.wikidata.org/entity/Q76
-    itemLabel: Barack Obama
+    item: http://www.wikidata.org/entity/Q1697321
+    itemLabel: Johannes Buchmann
+  [1]
+    item: http://www.wikidata.org/entity/Q1707746
+    itemLabel: Phillip Müller
+  [2]
+    item: http://www.wikidata.org/entity/Q1709073
+    itemLabel: Peter Göhner
+  [3]
+    item: http://www.wikidata.org/entity/Q1715475
+    itemLabel: Jörg R. J. Schirra
+  [4]
+    item: http://www.wikidata.org/entity/Q1715523
+    itemLabel: Jörg Siekmann
+
+All examples completed successfully!
 ```
 
-*(Note: the Wikidata query matches people who are human, German citizens, and computer scientists by occupation. Barack Obama is incorrectly listed due to Wikidata's inclusion of alternate occupations; actual results will include Konrad Zuse, the German computer science pioneer.)*
+*(Note: these are live public endpoints, so your results will differ as the data changes. The variable names in each row are sorted because `SparqlRow` is a `HashMap`, whose iteration order is random; the example sorts the keys so the output is stable from run to run. The Wikidata query selects humans (`wd:Q5`) with German citizenship (`wdt:P27 wd:Q183`) and the occupation computer scientist (`wdt:P106 wd:Q82594`), and the `wikibase:label` service supplies the readable `?itemLabel`.)*
 
 
 ## Wrap-up
 
-The SPARQL client is a compact but powerful interface to humanity's largest public knowledge bases. With fewer than 200 lines of Rust, you can interrogate DBpedia and Wikidata with the same query language used by professional semantic web engineers, bioinformaticians, and digital humanities scholars.
+The SPARQL client is a compact but powerful interface to humanity's largest public knowledge bases. With about 250 lines of Rust (including documentation comments), you can interrogate DBpedia and Wikidata with the same query language used by professional semantic web engineers, bioinformaticians, and digital humanities scholars.
 
 The patterns here — typed error enums with `From` conversions, `Option` chaining for safe JSON navigation, `urlencoding` for safe URL construction — are the same patterns that appear in production data-pipeline code at scale. The approach of using `serde_json::Value` for dynamic JSON structures (rather than rigid typed structs) is particularly useful for APIs where the response schema varies by query, which is the normal case for SPARQL endpoints.
 

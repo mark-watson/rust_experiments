@@ -50,7 +50,7 @@ Some recommended models to start with:
 |-------|------|-----------|
 | llama3.2 | 2 GB | Fast, good general purpose |
 | gemma3:4b | 3 GB | Google's small model, strong reasoning |
-| qwen3:1.7b | 1.1 GB | Lightweight, fast multilingual and coding |
+| qwen3.5:2b | ~1.5 GB | Lightweight and fast; this chapter's default model |
 | deepseek-r1:7b | 4.7 GB | Strong reasoning with explicit chain-of-thought |
 
 
@@ -102,20 +102,47 @@ impl From<serde_json::Error> for OllamaError {
 
 With these conversions in place, any function returning `Result<T, OllamaError>` can use `?` on `reqwest` and `serde_json` calls, and the errors are automatically wrapped. This is a pattern you will see throughout Rust codebases — it replaces the try/catch blocks found in languages like Java and TypeScript.
 
-We also implement the standard `Display` and `Error` traits so our errors work well with any error-handling framework:
+We also implement the standard `Display` and `Error` traits so our errors work well with any error-handling framework. `Display` controls what `{e}` prints. For HTTP errors we print the whole chain of underlying causes, because `reqwest`'s top-level message ("error sending request for url ...") rarely says *why* the request failed. The reason, such as "Connection refused" when Ollama isn't running, is found by following `source()` down the chain. `Error::source` is how one error exposes the error that caused it:
 
 ```rust
 impl fmt::Display for OllamaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OllamaError::Http(e) => write!(f, "HTTP error: {e}"),
+            OllamaError::Http(e) => {
+                write!(f, "HTTP error: ")?;
+                write_with_causes(f, e)
+            }
             OllamaError::Json(e) => write!(f, "JSON error: {e}"),
             OllamaError::NoResponse(msg) => write!(f, "No response: {msg}"),
         }
     }
 }
 
-impl std::error::Error for OllamaError {}
+/// Write `err` followed by each of its underlying causes, separated by
+/// `": "`.
+///
+/// `reqwest` errors are layered: the top-level message ("error sending
+/// request") rarely says *why*. The real cause ("connection refused", a TLS
+/// failure, ...) is found by following `source()` down the chain.
+fn write_with_causes(f: &mut fmt::Formatter<'_>, err: &dyn std::error::Error) -> fmt::Result {
+    write!(f, "{err}")?;
+    let mut cause = err.source();
+    while let Some(c) = cause {
+        write!(f, ": {c}")?;
+        cause = c.source();
+    }
+    Ok(())
+}
+
+impl std::error::Error for OllamaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            OllamaError::Http(e) => Some(e),
+            OllamaError::Json(e) => Some(e),
+            OllamaError::NoResponse(_) => None,
+        }
+    }
+}
 ```
 
 
@@ -170,24 +197,28 @@ The constructor reads configuration from environment variables with sensible def
 
 ```rust
 impl OllamaClient {
+    /// Create a new client with default settings.
+    ///
+    /// Reads configuration from environment variables:
+    /// - `OLLAMA_HOST` (default: `http://localhost:11434`)
+    /// - `OLLAMA_MODEL` (default: `qwen3.5:2b`)
     pub fn new() -> Self {
-        let host = std::env::var("OLLAMA_HOST")
-            .unwrap_or_else(|_| "http://localhost:11434".to_string());
-        let model = std::env::var("OLLAMA_MODEL")
-            .unwrap_or_else(|_| "llama3.2".to_string());
+        let host =
+            std::env::var("OLLAMA_HOST").unwrap_or_else(|_| "http://localhost:11434".to_string());
+        let model = std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| "qwen3.5:2b".to_string());
 
         Self {
             host,
             model,
-            client: reqwest::blocking::Client::new(),
+            client: Self::build_http_client(),
         }
     }
 }
 ```
 
-`std::env::var()` returns a `Result<String, VarError>`. The `unwrap_or_else` method converts a missing variable into a default value without panicking. This pattern — environment variables with defaults — is common in Rust applications that need to work both in development and in deployed environments.
+The default model, `qwen3.5:2b`, is small enough to run on almost any laptop. `std::env::var()` returns a `Result<String, VarError>`. The `unwrap_or_else` method converts a missing variable into a default value without panicking. This pattern — environment variables with defaults — is common in Rust applications that need to work both in development and in deployed environments.
 
-We also provide builder methods for common configuration scenarios:
+We also provide additional constructors for common configuration scenarios, plus two small private helpers:
 
 ```rust
 /// Create a client with a specific model.
@@ -202,8 +233,20 @@ pub fn with_host_and_model(host: &str, model: &str) -> Self {
     Self {
         host: host.to_string(),
         model: model.to_string(),
-        client: reqwest::blocking::Client::new(),
+        client: Self::build_http_client(),
     }
+}
+
+fn build_http_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .expect("Failed to build HTTP client")
+}
+
+/// Chat endpoint URL, tolerating a trailing slash on the host.
+fn chat_url(&self) -> String {
+    format!("{}/api/chat", self.host.trim_end_matches('/'))
 }
 ```
 
@@ -217,12 +260,14 @@ impl Default for OllamaClient {
 }
 ```
 
+`build_http_client` sets a 120-second timeout, because a small local model can take a while to answer a long prompt, and `chat_url` uses `trim_end_matches('/')` so that both `http://localhost:11434` and `http://localhost:11434/` produce a correct URL.
+
 Implementing `Default` is good practice in Rust. It lets callers write `OllamaClient::default()` and works with generic code that requires `T: Default`.
 
 | Configuration | Default | Environment Variable |
 |--------------|---------|---------------------|
 | Host URL | `http://localhost:11434` | `OLLAMA_HOST` |
-| Model name | `llama3.2` | `OLLAMA_MODEL` |
+| Model name | `qwen3.5:2b` | `OLLAMA_MODEL` |
 
 
 ### Sending Completions
@@ -230,6 +275,19 @@ Implementing `Default` is good practice in Rust. It lets callers write `OllamaCl
 The core method builds a `ChatRequest`, POSTs it to the Ollama API, and extracts the response text:
 
 ```rust
+/// Send a completion request to Ollama.
+///
+/// # Rust Concept: `reqwest` HTTP POST
+///
+/// The blocking client sends a POST request with a JSON body.
+/// `.json(&request)` automatically serializes the struct to JSON.
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// let client = ollamaclient::OllamaClient::new();
+/// let response = client.completions("Hello!").unwrap();
+/// ```
 pub fn completions(&self, prompt: &str) -> Result<String, OllamaError> {
     let request = ChatRequest {
         model: self.model.clone(),
@@ -240,12 +298,12 @@ pub fn completions(&self, prompt: &str) -> Result<String, OllamaError> {
         stream: false,
     };
 
-    let url = format!("{}/api/chat", self.host);
     let response: ChatResponse = self
         .client
-        .post(&url)
+        .post(self.chat_url())
         .json(&request)
         .send()?
+        .error_for_status()?
         .json()?;
 
     response
@@ -255,7 +313,7 @@ pub fn completions(&self, prompt: &str) -> Result<String, OllamaError> {
 }
 ```
 
-Look at how much work the `?` operator does here. The `send()?` call can fail with a network error, and `.json()?` can fail with a parse error. Both are automatically converted to `OllamaError` thanks to our `From` implementations. This is Rust's answer to exception handling — the error path is explicit in the return type but concise in the code.
+Look at how much work the `?` operator does here. The `send()?` call can fail with a network error, `.error_for_status()?` turns an HTTP error status (such as 404 when the model name is wrong) into an `Err`, and `.json()?` can fail with a parse error. Both are automatically converted to `OllamaError` thanks to our `From` implementations. This is Rust's answer to exception handling — the error path is explicit in the return type but concise in the code.
 
 The `.json(&request)` method on the `reqwest` builder automatically serializes our struct to JSON using serde. On the response side, `.json()` deserializes the JSON body into our `ChatResponse` struct. The type annotation `let response: ChatResponse` tells serde what struct to deserialize into.
 
@@ -266,42 +324,22 @@ The final three lines use `Option::map` to extract the content string, and `ok_o
 The `completions_with_system` method adds a system prompt to steer the model's behavior:
 
 ```rust
+/// Send a completion with a system prompt.
+///
+/// The system prompt is folded into the user message rather than sent as a
+/// separate `system` role, because many smaller models (e.g. qwen3.5:2b)
+/// don't handle `system`-role messages and hang.
 pub fn completions_with_system(
     &self,
     system_prompt: &str,
     user_prompt: &str,
 ) -> Result<String, OllamaError> {
-    let request = ChatRequest {
-        model: self.model.clone(),
-        messages: vec![
-            Message {
-                role: "system".to_string(),
-                content: system_prompt.to_string(),
-            },
-            Message {
-                role: "user".to_string(),
-                content: user_prompt.to_string(),
-            },
-        ],
-        stream: false,
-    };
-
-    let url = format!("{}/api/chat", self.host);
-    let response: ChatResponse = self
-        .client
-        .post(&url)
-        .json(&request)
-        .send()?
-        .json()?;
-
-    response
-        .message
-        .map(|m| m.content)
-        .ok_or_else(|| OllamaError::NoResponse("No message in response".into()))
+    let combined = format!("<system>\n{system_prompt}\n</system>\n\n{user_prompt}");
+    self.completions(&combined)
 }
 ```
 
-The message list now has two entries: a system message that sets the persona or behavior, and the user message with the actual prompt. The Ollama API handles these roles the same way that cloud APIs like OpenAI and Gemini do.
+The Ollama API does accept a separate message with the role `"system"`, just like cloud APIs such as OpenAI and Gemini. In practice, though, many small local models (including the default `qwen3.5:2b`) handle a separate system message poorly — some ignore it, and some hang. So we fold the system prompt into the user message, marked off with `<system>` tags, and reuse `completions`. This keeps the method reliable across models, and it is a good example of adapting an API to the behavior of the models you actually run.
 
 Two convenience methods wrap common use cases:
 
@@ -326,58 +364,62 @@ The `examples/example.rs` file exercises all four public methods:
 
 ```rust
 use ollamaclient::OllamaClient;
-use std::env;
 
 fn main() {
-    let model = env::var("OLLAMA_MODEL").unwrap_or_else(|_| "qwen3:1.7b".into());
-    let client = OllamaClient::with_model(&model);
+    // Reads OLLAMA_HOST and OLLAMA_MODEL from the environment, with defaults.
+    let client = OllamaClient::new();
+    println!("Using model: {}\n", client.model);
 
-    let response = client
-        .completions("What is the capital of France?")
-        .unwrap();
-    println!("=== Basic completion ===");
-    println!("{response}\n");
-
-    let response = client
-        .completions_with_system(
-            "You are a helpful assistant that speaks like a pirate.",
-            "What is Rust?",
-        )
-        .unwrap();
     println!("=== With system prompt ===");
-    println!("{response}\n");
+    match client.completions_with_system(
+        "You are a helpful assistant who provides concise quick answers.",
+        "What is Rust?",
+    ) {
+        Ok(response) => println!("{response}\n"),
+        Err(e) => eprintln!("Error: {e}\n"),
+    }
 
-    let response = client
-        .summarize(
-            "Rust is a multi-paradigm, general-purpose programming language that \
-             emphasizes performance, type safety, and concurrency. It enforces memory \
-             safety — meaning that all references point to valid memory — without \
-             requiring a garbage collector. Rust's type system is designed to be safe \
-             and its ownership model guarantees memory safety and thread safety.",
-        )
-        .unwrap();
+    println!("=== Basic completion ===");
+    match client.completions("What is the capital of France?") {
+        Ok(response) => println!("{response}\n"),
+        Err(e) => eprintln!("Error: {e}\n"),
+    }
+
     println!("=== Summarize ===");
-    println!("{response}\n");
+    match client.summarize(
+        "Rust is a multi-paradigm, general-purpose programming language that \
+         emphasizes performance, type safety, and concurrency. It enforces memory \
+         safety — meaning that all references point to valid memory — without \
+         requiring a garbage collector. Rust's type system is designed to be safe \
+         and its ownership model guarantees memory safety and thread safety.",
+    ) {
+        Ok(response) => println!("{response}\n"),
+        Err(e) => eprintln!("Error: {e}\n"),
+    }
 
-    let response = client.answer_question("What is 2+2?").unwrap();
     println!("=== Answer question ===");
-    println!("{response}\n");
+    match client.answer_question("What is 2+2?") {
+        Ok(response) => println!("{response}\n"),
+        Err(e) => eprintln!("Error: {e}\n"),
+    }
 
     println!("All examples completed successfully!");
 }
 ```
 
-Run it with a local Ollama server:
+Run it with a local Ollama server. LLM output varies between models and between runs, so your wording will differ:
 
 ```bash
 $ cargo run --example example -p ollamaclient
-=== Basic completion ===
-The capital of France is Paris.
+Using model: qwen3.5:2b
 
 === With system prompt ===
-Arrr, matey! Rust be a systems programming language, forged in the fires
-of Mozilla's shipyard! It be guaranteein' memory safety without needin'
-a garbage collector, savvy?
+Rust is a systems programming language focused on speed, memory safety,
+and safe concurrency, achieved through its ownership model instead of a
+garbage collector.
+
+=== Basic completion ===
+The capital of France is Paris.
 
 === Summarize ===
 Rust is a general-purpose programming language focused on performance,
@@ -409,9 +451,7 @@ mod tests {
     #[test]
     fn test_client_creation() {
         let client = OllamaClient::new();
-        assert!(client.host.contains("localhost")
-            || client.host.contains("127.0.0.1")
-            || !client.host.is_empty());
+        assert!(!client.host.is_empty());
         assert!(!client.model.is_empty());
     }
 
@@ -477,7 +517,7 @@ The **ollamaclient** crate demonstrates several core Rust patterns in a compact 
 - **`serde` derive** for automatic JSON serialization and deserialization
 - **`reqwest` blocking client** for straightforward HTTP communication
 - **Environment variables** with defaults via `std::env::var()` and `unwrap_or_else`
-- **Builder methods** and the `Default` trait for flexible client construction
+- **Multiple constructors** and the `Default` trait for flexible client construction
 
 Running LLMs locally with Ollama gives you a private, cost-free, offline-capable alternative to cloud APIs. The main tradeoff is capability: local models are less capable than frontier cloud models with hundreds of billions of parameters. For many tasks — text summarization, question answering, code assistance, data extraction — local models perform well enough, and the privacy and cost benefits make them the better choice.
 

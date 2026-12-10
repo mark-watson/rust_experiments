@@ -8,8 +8,7 @@
 //! - **`rand` crate**: Random number generation for mutations/crossovers
 //! - **`Vec<bool>`**: Bit-string chromosome representation
 //! - **`sort_by`**: Sorting chromosomes by fitness
-//! - **Trait objects**: Could be extended with `dyn Fn` fitness functions
-//! - **Builder pattern**: `GeneticAlgorithm` configuration
+//! - **Slices**: `parent1[..locus]` and `parent2[locus..]` for crossover
 //!
 //! ## Example
 //!
@@ -144,14 +143,15 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
             .map(|_| Chromosome::random(num_genes))
             .collect();
 
-        // Build roulette wheel (rank-based selection)
+        // Build the rank-based roulette wheel. With 4 chromosomes it is
+        // [0, 0, 0, 0, 1, 1, 1, 2, 2, 3]: the best (index 0) owns 4 slots,
+        // the worst (index 3) owns 1.
         let mut roulette_wheel = Vec::new();
-        let mut slots = num_chromosomes;
-        for i in 0..num_chromosomes {
+        for rank in 0..num_chromosomes {
+            let slots = num_chromosomes - rank;
             for _ in 0..slots {
-                roulette_wheel.push(i);
+                roulette_wheel.push(rank);
             }
-            slots = slots.saturating_sub(1);
         }
 
         let mut ga = Self {
@@ -194,77 +194,79 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
             .sort_by(|a, b| b.fitness.total_cmp(&a.fitness));
     }
 
-    /// Perform crossover operations.
+    /// Pick a parent index using the rank-based roulette wheel.
+    ///
+    /// Better-ranked chromosomes own more slots on the wheel, so they are
+    /// chosen more often.
+    fn pick_parent(&self, rng: &mut impl Rng) -> usize {
+        let slot = rng.random_range(0..self.roulette_wheel.len());
+        self.roulette_wheel[slot]
+    }
+
+    /// Crossover: breed children from pairs of parents and let the children
+    /// replace the *worst* chromosomes in the (sorted) population.
+    ///
+    /// Each child takes the genes before a random split point ("locus") from
+    /// parent 1 and the rest from parent 2:
+    ///
+    /// ```text
+    /// parent 1: 1 1 1 1 | 1 1      child: 1 1 1 1 0 0
+    /// parent 2: 0 0 0 0 | 0 0
+    ///                   ^ locus = 4
+    /// ```
     fn do_crossovers(&mut self) {
-        if self.num_genes < 2 || self.roulette_wheel.len() < 2 {
-            return;
+        if self.num_genes < 2 {
+            return; // no place to split a 1-gene chromosome
         }
         let mut rng = rand::rng();
-        let num = (self.chromosomes.len() as f64 * self.crossover_fraction) as usize;
-        let wheel_size = self.roulette_wheel.len();
+        let pop_size = self.chromosomes.len();
+        // Never replace the best chromosome at index 0 ("elitism").
+        let num_children = ((pop_size as f64 * self.crossover_fraction) as usize).min(pop_size - 1);
 
-        for i in (0..num).rev() {
-            // Skip the best chromosome (index 0)
-            let idx = i.max(1);
-            let c1_idx = self.roulette_wheel[rng.random_range(1..wheel_size)];
-            let c2_idx = self.roulette_wheel[rng.random_range(1..wheel_size)];
+        // 1. Breed all children first, so every parent comes from the
+        //    current generation.
+        let mut children: Vec<Vec<bool>> = Vec::with_capacity(num_children);
+        for _ in 0..num_children {
+            let parent1 = &self.chromosomes[self.pick_parent(&mut rng)].genes;
+            let parent2 = &self.chromosomes[self.pick_parent(&mut rng)].genes;
+            let locus = rng.random_range(1..self.num_genes);
+            let mut child = parent1[..locus].to_vec();
+            child.extend_from_slice(&parent2[locus..]);
+            children.push(child);
+        }
 
-            if c1_idx != c2_idx
-                && c1_idx < self.chromosomes.len()
-                && c2_idx < self.chromosomes.len()
-            {
-                let locus = rng.random_range(1..self.num_genes);
-
-                // Build new genes from crossover
-                let new_genes: Vec<bool> = (0..self.num_genes)
-                    .map(|g| {
-                        if g < locus {
-                            self.chromosomes[c1_idx].genes[g]
-                        } else {
-                            self.chromosomes[c2_idx].genes[g]
-                        }
-                    })
-                    .collect();
-
-                if idx < self.chromosomes.len() {
-                    self.chromosomes[idx].genes = new_genes;
-                }
-            }
+        // 2. Children overwrite the worst chromosomes, at the end of the list.
+        for (slot, child) in self.chromosomes.iter_mut().rev().zip(children) {
+            slot.genes = child;
         }
     }
 
-    /// Perform random mutations.
+    /// Mutation: flip one random gene in a few random chromosomes.
+    ///
+    /// `mutation_fraction` is the fraction of the population to mutate each
+    /// generation (at least one). The best chromosome is never mutated.
     fn do_mutations(&mut self) {
-        if self.chromosomes.len() < 2 || self.num_genes == 0 {
-            return;
-        }
         let mut rng = rand::rng();
-        let num = (self.chromosomes.len() as f64 * self.mutation_fraction) as usize;
         let pop_size = self.chromosomes.len();
+        let num = ((pop_size as f64 * self.mutation_fraction) as usize).max(1);
 
-        for _ in 0..num.max(1) {
-            // Don't mutate the best chromosome
-            let c = rng.random_range(1..pop_size);
+        for _ in 0..num {
+            let c = rng.random_range(1..pop_size); // skip index 0, the best
             let g = rng.random_range(0..self.num_genes);
             self.chromosomes[c].flip(g);
         }
     }
 
-    /// Remove duplicate chromosomes by mutating duplicates.
+    /// Keep the population diverse: if a chromosome is identical to one
+    /// earlier in the list, flip one of its genes.
     fn remove_duplicates(&mut self) {
-        if self.num_genes == 0 {
-            return;
-        }
         let mut rng = rand::rng();
-        let pop_size = self.chromosomes.len();
-
-        for i in (4..pop_size).rev() {
-            for j in 0..i {
-                if self.chromosomes[i] == self.chromosomes[j] {
-                    let g = rng.random_range(0..self.num_genes);
-                    self.chromosomes[i].flip(g);
-                    break;
-                }
+        // Index 0 (the best) is always kept as-is; later copies are changed.
+        for i in 1..self.chromosomes.len() {
+            let is_duplicate = self.chromosomes[..i].contains(&self.chromosomes[i]);
+            if is_duplicate {
+                let g = rng.random_range(0..self.num_genes);
+                self.chromosomes[i].flip(g);
             }
         }
     }
@@ -398,6 +400,33 @@ mod tests {
     #[should_panic]
     fn test_zero_population_rejected() {
         let _ = GeneticAlgorithm::new(10, 0, onemax_fitness);
+    }
+
+    #[test]
+    fn test_best_is_never_lost() {
+        // Elitism: the best fitness can never go down between generations.
+        let mut ga = GeneticAlgorithm::new(30, 20, onemax_fitness);
+        let mut previous = ga.best_fitness();
+        for _ in 0..100 {
+            ga.evolve();
+            assert!(ga.best_fitness() >= previous);
+            previous = ga.best_fitness();
+        }
+    }
+
+    #[test]
+    fn test_onemax_solved() {
+        let mut ga = GeneticAlgorithm::new(20, 30, onemax_fitness);
+        for _ in 0..200 {
+            ga.evolve();
+        }
+        assert_eq!(ga.best_fitness(), 20.0);
+    }
+
+    #[test]
+    fn test_roulette_wheel_is_rank_based() {
+        let ga = GeneticAlgorithm::new(5, 4, onemax_fitness);
+        assert_eq!(ga.roulette_wheel, vec![0, 0, 0, 0, 1, 1, 1, 2, 2, 3]);
     }
 
     #[test]

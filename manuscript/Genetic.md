@@ -93,16 +93,16 @@ If the fitness function captures local variables (like a target pattern to match
 
 ```rust
 let target = vec![true, false, true, true];
-let target_clone = target.clone();
+let target_copy = target.clone();
 let mut ga = GeneticAlgorithm::new(4, 20, move |genes: &[bool]| {
     genes.iter()
-        .zip(target_clone.iter())
+        .zip(target_copy.iter())
         .filter(|(&a, &b)| a == b)
         .count() as f64
 });
 ```
 
-The `move` keyword moves `target_clone` into the closure's captured environment. After this, `target_clone` belongs to the closure and lives as long as the `GeneticAlgorithm` struct lives. No `Arc` or `Mutex` is needed — the borrow checker ensures no other code accesses `target_clone` while the closure owns it.
+The `move` keyword moves `target_copy` into the closure's captured environment. We clone first so that `target` itself is still available afterwards (for example, to print it). After the move, `target_copy` belongs to the closure and lives as long as the `GeneticAlgorithm` struct lives. No `Arc` or `Mutex` is needed — the borrow checker ensures no other code accesses `target_copy` while the closure owns it.
 
 
 ## The Evolutionary Pipeline
@@ -111,10 +111,28 @@ We use **rank-based roulette wheel selection**. Each chromosome is assigned slot
 
 ```rust
 impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
+    /// Create a new genetic algorithm.
+    ///
+    /// # Arguments
+    ///
+    /// - `num_genes`: Number of genes (bits) per chromosome
+    /// - `num_chromosomes`: Population size
+    /// - `fitness_fn`: Closure that scores a chromosome's genes
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use genetic::GeneticAlgorithm;
+    ///
+    /// let ga = GeneticAlgorithm::new(10, 20, |genes: &[bool]| {
+    ///     genes.iter().filter(|&&b| b).count() as f64
+    /// });
+    /// ```
     pub fn new(num_genes: usize, num_chromosomes: usize, fitness_fn: F) -> Self {
         Self::with_params(num_genes, num_chromosomes, 0.8, 0.01, fitness_fn)
     }
 
+    /// Create a GA with custom crossover and mutation rates.
     pub fn with_params(
         num_genes: usize,
         num_chromosomes: usize,
@@ -122,23 +140,33 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
         mutation_fraction: f64,
         fitness_fn: F,
     ) -> Self {
+        assert!(num_genes >= 1, "need at least 1 gene, got {num_genes}");
+        assert!(
+            num_chromosomes >= 2,
+            "need at least 2 chromosomes, got {num_chromosomes}"
+        );
         let chromosomes: Vec<Chromosome> = (0..num_chromosomes)
             .map(|_| Chromosome::random(num_genes))
             .collect();
 
-        // Build rank-based roulette wheel
+        // Build the rank-based roulette wheel. With 4 chromosomes it is
+        // [0, 0, 0, 0, 1, 1, 1, 2, 2, 3]: the best (index 0) owns 4 slots,
+        // the worst (index 3) owns 1.
         let mut roulette_wheel = Vec::new();
-        let mut slots = num_chromosomes;
-        for i in 0..num_chromosomes {
+        for rank in 0..num_chromosomes {
+            let slots = num_chromosomes - rank;
             for _ in 0..slots {
-                roulette_wheel.push(i);
+                roulette_wheel.push(rank);
             }
-            slots = slots.saturating_sub(1);
         }
 
         let mut ga = Self {
-            chromosomes, num_genes, crossover_fraction, mutation_fraction,
-            fitness_fn, roulette_wheel,
+            chromosomes,
+            num_genes,
+            crossover_fraction,
+            mutation_fraction,
+            fitness_fn,
+            roulette_wheel,
         };
 
         ga.calc_fitness();
@@ -147,106 +175,144 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
     }
 ```
 
+The `assert!` checks at the top reject configurations the algorithm cannot run with (a single chromosome has no partner for crossover), failing immediately with a clear message rather than panicking later with an index-out-of-bounds error.
+
 The roulette wheel is a pre-built index array. Chromosome 0 (the best, after sorting) appears most often; chromosome `n-1` (the worst) appears only once. To select a parent, we pick a random index into this array, which returns a chromosome index weighted by rank. Building the wheel once at construction time makes selection O(1) per operation.
 
 ### The Main Evolution Loop
 
 ```rust
+    /// Run one generation: fitness → sort → crossover → mutation →
+    /// deduplicate → fitness → sort, so `best_fitness` and `best_genes`
+    /// describe the current population when `evolve` returns.
     pub fn evolve(&mut self) {
         self.calc_fitness();
         self.sort();
         self.do_crossovers();
         self.do_mutations();
         self.remove_duplicates();
+        self.calc_fitness();
+        self.sort();
     }
 
+    /// Calculate fitness for all chromosomes.
     pub fn calc_fitness(&mut self) {
         for chromosome in &mut self.chromosomes {
             chromosome.fitness = (self.fitness_fn)(&chromosome.genes);
         }
     }
 
+    /// Sort chromosomes by fitness (highest first).
     pub fn sort(&mut self) {
         self.chromosomes
             .sort_by(|a, b| b.fitness.total_cmp(&a.fitness));
     }
 ```
 
-Each call to `evolve` advances the population by one generation. The sequence is: evaluate fitness → sort by fitness → apply crossover → apply mutation → remove duplicates. The sort ensures the roulette wheel indices remain valid: chromosome 0 is always the current best.
+Each call to `evolve` advances the population by one generation. The sequence is: evaluate fitness → sort by fitness → apply crossover → apply mutation → remove duplicates → evaluate and sort again. The first sort makes the roulette wheel valid: wheel slot owners are *ranks*, so chromosome 0 must be the current best. The final evaluation and sort mean that when `evolve` returns, `best_fitness()` and `best_genes()` describe the new population rather than stale scores.
 
 ### Crossover
 
 Crossover combines the genetic material of two parents at a randomly chosen *locus* (split point). Genes before the locus come from parent 1; genes from the locus onward come from parent 2:
 
 ```rust
+    /// Pick a parent index using the rank-based roulette wheel.
+    ///
+    /// Better-ranked chromosomes own more slots on the wheel, so they are
+    /// chosen more often.
+    fn pick_parent(&self, rng: &mut impl Rng) -> usize {
+        let slot = rng.random_range(0..self.roulette_wheel.len());
+        self.roulette_wheel[slot]
+    }
+
+    /// Crossover: breed children from pairs of parents and let the children
+    /// replace the *worst* chromosomes in the (sorted) population.
+    ///
+    /// Each child takes the genes before a random split point ("locus") from
+    /// parent 1 and the rest from parent 2:
+    ///
+    /// ```text
+    /// parent 1: 1 1 1 1 | 1 1      child: 1 1 1 1 0 0
+    /// parent 2: 0 0 0 0 | 0 0
+    ///                   ^ locus = 4
+    /// ```
     fn do_crossovers(&mut self) {
+        if self.num_genes < 2 {
+            return; // no place to split a 1-gene chromosome
+        }
         let mut rng = rand::rng();
-        let num = (self.chromosomes.len() as f64 * self.crossover_fraction) as usize;
-        let wheel_size = self.roulette_wheel.len();
+        let pop_size = self.chromosomes.len();
+        // Never replace the best chromosome at index 0 ("elitism").
+        let num_children = ((pop_size as f64 * self.crossover_fraction) as usize).min(pop_size - 1);
 
-        for i in (0..num).rev() {
-            let idx = i.max(1); // Elitism: don't overwrite the best chromosome
-            let c1_idx = self.roulette_wheel[rng.random_range(1..wheel_size)];
-            let c2_idx = self.roulette_wheel[rng.random_range(1..wheel_size)];
+        // 1. Breed all children first, so every parent comes from the
+        //    current generation.
+        let mut children: Vec<Vec<bool>> = Vec::with_capacity(num_children);
+        for _ in 0..num_children {
+            let parent1 = &self.chromosomes[self.pick_parent(&mut rng)].genes;
+            let parent2 = &self.chromosomes[self.pick_parent(&mut rng)].genes;
+            let locus = rng.random_range(1..self.num_genes);
+            let mut child = parent1[..locus].to_vec();
+            child.extend_from_slice(&parent2[locus..]);
+            children.push(child);
+        }
 
-            if c1_idx != c2_idx && c1_idx < self.chromosomes.len() && c2_idx < self.chromosomes.len() {
-                let locus = rng.random_range(1..self.num_genes.max(2) - 1);
-
-                let new_genes: Vec<bool> = (0..self.num_genes)
-                    .map(|g| {
-                        if g < locus {
-                            self.chromosomes[c1_idx].genes[g]
-                        } else {
-                            self.chromosomes[c2_idx].genes[g]
-                        }
-                    })
-                    .collect();
-
-                if idx < self.chromosomes.len() {
-                    self.chromosomes[idx].genes = new_genes;
-                }
-            }
+        // 2. Children overwrite the worst chromosomes, at the end of the list.
+        for (slot, child) in self.chromosomes.iter_mut().rev().zip(children) {
+            slot.genes = child;
         }
     }
 ```
 
-The `i.max(1)` line implements **elitism** — a technique that guarantees the best chromosome from each generation survives to the next. We never overwrite chromosome index 0 (the current best). Elitism prevents the algorithm from accidentally losing the best solution found so far due to unlucky crossover, and empirically speeds convergence. Selecting parents from index 1 onward on the roulette wheel (with `random_range(1..wheel_size)`) similarly protects the elite chromosome from being displaced by crossover offspring.
+The crossover works in two phases, and the split is deliberate:
+
+1. **Breed.** We create all the children first, choosing each parent with `pick_parent`. The child is built from two slices: `parent1[..locus]` (genes before the split point) followed by `parent2[locus..]` (genes from the split point on). `to_vec` copies the first slice into a new `Vec`, and `extend_from_slice` appends the second.
+2. **Replace.** The children then overwrite the *worst* chromosomes. `self.chromosomes.iter_mut().rev()` walks the sorted population from the end (worst first), and `.zip(children)` pairs each child with one slot, stopping when the children run out.
+
+Breeding everything before replacing anything means every parent comes from the current generation. If we wrote children into the population while still choosing parents, a later child could be bred from an earlier child of the same generation.
+
+Because `num_children` is capped at `pop_size - 1`, chromosome 0 is never replaced. This is **elitism**: the best chromosome from each generation always survives to the next, so the best fitness can never go down. With the default crossover fraction of 0.8 and a population of 30, each generation keeps the top 6 chromosomes and replaces the bottom 24 with children of (mostly) good parents.
+
+`pick_parent` takes `rng: &mut impl Rng`: "a mutable reference to any type that implements the `Rng` trait". Passing the random number generator in, rather than creating a new one inside, is a common Rust pattern that also makes code easier to test with a seeded generator.
 
 ### Mutation and Duplicate Removal
 
 ```rust
+    /// Mutation: flip one random gene in a few random chromosomes.
+    ///
+    /// `mutation_fraction` is the fraction of the population to mutate each
+    /// generation (at least one). The best chromosome is never mutated.
     fn do_mutations(&mut self) {
         let mut rng = rand::rng();
-        let num = (self.chromosomes.len() as f64 * self.mutation_fraction) as usize;
         let pop_size = self.chromosomes.len();
+        let num = ((pop_size as f64 * self.mutation_fraction) as usize).max(1);
 
-        for _ in 0..num.max(1) {
-            let c = rng.random_range(1..pop_size); // Never mutate chromosome 0
+        for _ in 0..num {
+            let c = rng.random_range(1..pop_size); // skip index 0, the best
             let g = rng.random_range(0..self.num_genes);
             self.chromosomes[c].flip(g);
         }
     }
 
+    /// Keep the population diverse: if a chromosome is identical to one
+    /// earlier in the list, flip one of its genes.
     fn remove_duplicates(&mut self) {
         let mut rng = rand::rng();
-        let pop_size = self.chromosomes.len();
-
-        for i in (4..pop_size).rev() {
-            for j in 0..i {
-                if self.chromosomes[i] == self.chromosomes[j] {
-                    let g = rng.random_range(0..self.num_genes);
-                    self.chromosomes[i].flip(g);
-                    break;
-                }
+        // Index 0 (the best) is always kept as-is; later copies are changed.
+        for i in 1..self.chromosomes.len() {
+            let is_duplicate = self.chromosomes[..i].contains(&self.chromosomes[i]);
+            if is_duplicate {
+                let g = rng.random_range(0..self.num_genes);
+                self.chromosomes[i].flip(g);
             }
         }
     }
 }
 ```
 
-Mutation with probability `mutation_fraction = 0.01` (1%) introduces random variation that crossover alone cannot provide. Without mutation, the population can converge to a local optimum where all chromosomes carry the same alleles at every gene position — there is no way to escape without random perturbation.
+`mutation_fraction = 0.01` means that 1% of the population (but at least one chromosome) gets one random gene flipped each generation. Mutation introduces random variation that crossover alone cannot provide. Without mutation, the population can converge to a local optimum where all chromosomes carry the same alleles at every gene position — there is no way to escape without random perturbation.
 
-`remove_duplicates` detects identical chromosomes (using the custom `PartialEq` that compares genes) and mutates a random gene in the duplicate. This maintains genetic diversity in the population. We skip the top four chromosomes (indices 0–3) to protect the elite individuals that are driving convergence.
+`remove_duplicates` detects identical chromosomes (using the custom `PartialEq` that compares genes) and flips a random gene in each later copy. `self.chromosomes[..i].contains(&self.chromosomes[i])` reads as "does any chromosome before position `i` equal the one at `i`?" Starting the loop at 1 leaves the best chromosome untouched; only its duplicates are changed. This keeps the population diverse instead of letting it fill up with copies of one good solution.
 
 
 ## Running the Example
@@ -254,8 +320,14 @@ Mutation with probability `mutation_fraction = 0.01` (1%) introduces random vari
 ```rust
 use genetic::GeneticAlgorithm;
 
+/// Format genes as a bit string such as "1011".
+fn bits_to_string(genes: &[bool]) -> String {
+    genes.iter().map(|&b| if b { '1' } else { '0' }).collect()
+}
+
 fn main() {
     // === OneMax problem ===
+    // Goal: maximize the number of 'true' bits in a 20-bit chromosome
     println!("=== OneMax Problem (20 bits, population 30) ===\n");
 
     let mut ga = GeneticAlgorithm::new(20, 30, |genes: &[bool]| {
@@ -277,20 +349,25 @@ fn main() {
         ga.evolve();
     }
 
-    let best = ga.best_genes();
-    let bits: String = best.iter().map(|&b| if b { '1' } else { '0' }).collect();
-    println!("\nBest chromosome: {bits}");
+    println!("\nFinal best fitness: {:.0} / 20", ga.best_fitness());
+    println!("Best chromosome:    {}", bits_to_string(ga.best_genes()));
 
     // === Target pattern problem ===
+    // Goal: evolve toward a specific bit pattern
     println!("\n=== Target Pattern Problem ===\n");
+
     let target = vec![
-        true, false, true, true, false,
-        true, false, false, true, true,
+        true, false, true, true, false, true, false, false, true, true,
     ];
-    let target_clone = target.clone();
+    println!("Target pattern: {}", bits_to_string(&target));
+
+    // The closure needs its own copy of the target: `move` transfers
+    // ownership of `target_copy` into the closure.
+    let target_copy = target.clone();
     let mut ga = GeneticAlgorithm::new(10, 30, move |genes: &[bool]| {
-        genes.iter()
-            .zip(target_clone.iter())
+        genes
+            .iter()
+            .zip(target_copy.iter())
             .filter(|(&a, &b)| a == b)
             .count() as f64
     });
@@ -298,9 +375,11 @@ fn main() {
     for _ in 0..200 {
         ga.evolve();
     }
-    let best = ga.best_genes();
-    let result: String = best.iter().map(|&b| if b { '1' } else { '0' }).collect();
-    println!("Best result:     {result}");
+
+    println!("Best result:    {}", bits_to_string(ga.best_genes()));
+    println!("Fitness: {:.0} / {}", ga.best_fitness(), target.len());
+
+    println!("\nAll examples completed successfully!");
 }
 ```
 
@@ -312,26 +391,31 @@ $ cargo run --example example -p genetic
 
 Generation  Best    Average
 ---------  ------  --------
-        0    14.0      10.2
-       20    19.0      16.5
-       40    20.0      18.1
-       60    20.0      19.0
-       80    20.0      19.1
-      100    20.0      19.3
+        0    16.0      10.3
+       20    20.0      18.3
+       40    20.0      18.5
+       60    20.0      18.3
+       80    20.0      18.3
+      100    20.0      18.1
 
-Best chromosome: 11111111111111111111
+Final best fitness: 20 / 20
+Best chromosome:    11111111111111111111
 
 === Target Pattern Problem ===
 
-Best result:     1011010011
+Target pattern: 1011010011
+Best result:    1011010011
+Fitness: 10 / 10
+
+All examples completed successfully!
 ```
 
-The OneMax problem (maximize the count of 1 bits in a 20-bit string) converges to the global optimum — all bits set — by generation 40. The population average keeps improving toward generation 100 as the entire population converges toward the optimum. The OneMax problem is a benchmark because the fitness landscape is smooth and unimodal — there are no local optima to get trapped in, making it easy for any GA to solve.
+The OneMax problem (maximize the count of 1 bits in a 20-bit string) reaches the global optimum — all bits set — within the first 20 generations. (Your numbers will differ from run to run, because the GA is randomized.) The population average levels off around 18 rather than reaching 20: every generation, crossover and mutation deliberately inject new, slightly worse variations, which is what keeps the search exploring. The OneMax problem is a benchmark because the fitness landscape is smooth and unimodal — there are no local optima to get trapped in, making it easy for any GA to solve. The target-pattern run shows the same machinery with a closure that captures data: the best chromosome matches the target exactly.
 
 
 ## Wrap-up
 
-The genetic algorithm in this chapter is a complete, working optimization engine in fewer than 250 lines of Rust. But the patterns here are worth more than the algorithm itself.
+The genetic algorithm in this chapter is a complete, working optimization engine in about 300 lines of Rust, including comments and not counting tests. But the patterns here are worth more than the algorithm itself.
 
 The `Fn(&[bool]) -> f64` closure type is a direct embodiment of Rust's zero-cost abstraction philosophy: you get the expressiveness of a first-class function with no runtime overhead beyond a single function call. The roulette wheel lookup table shows how pre-computation transforms an O(n) selection step into O(1). The `PartialEq` implementation that compares only genes — not fitness — demonstrates how Rust's semantic traits let you define equivalence in terms of what matters for your domain, not what happens to be stored in the struct.
 

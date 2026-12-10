@@ -51,7 +51,17 @@ pub enum KbnError {
 impl fmt::Display for KbnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            KbnError::Http(e) => write!(f, "HTTP error: {e}"),
+            KbnError::Http(e) => {
+                // Include the underlying causes ("connection refused", ...),
+                // which the top-level reqwest message leaves out.
+                write!(f, "HTTP error: {e}")?;
+                let mut cause = std::error::Error::source(e);
+                while let Some(c) = cause {
+                    write!(f, ": {c}")?;
+                    cause = c.source();
+                }
+                Ok(())
+            }
             KbnError::Json(e) => write!(f, "JSON error: {e}"),
             KbnError::MissingApiKey => {
                 write!(f, "GOOGLE_API_KEY environment variable is not set")
@@ -164,8 +174,8 @@ impl GeminiClient {
     /// This mirrors the Common Lisp `get-gemini-chat-completion` function.
     fn chat_completion(&self, user_prompt: &str) -> Result<String, KbnError> {
         let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-            self.model, self.api_key
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+            self.model
         );
 
         let request_body = GenerateContentRequest {
@@ -180,7 +190,9 @@ impl GeminiClient {
         let response: GenerateContentResponse = self
             .client
             .post(&url)
-            .header("Content-Type", "application/json")
+            // Send the key in a header, not in the URL: reqwest includes the
+            // URL in its error messages, which would print the key.
+            .header("x-goog-api-key", &self.api_key)
             .json(&request_body)
             .send()?
             .error_for_status()?
@@ -231,13 +243,20 @@ fn parse_selection_indices(input: &str) -> Vec<usize> {
 // Interactive UI
 // ---------------------------------------------------------------------------
 
-/// Read a line of input from stdin, trimming the trailing newline.
-fn read_line_trimmed() -> String {
+/// Print a prompt and read one line from stdin, trimmed.
+///
+/// Returns `None` at end of input (Ctrl-D, or the end of piped input),
+/// which `read_line` signals by reading 0 bytes.
+fn prompt_line(prompt: &str) -> Option<String> {
+    print!("{prompt}");
+    // `print!` doesn't end with a newline, so flush to show the prompt now.
+    io::stdout().flush().ok()?;
+
     let mut buf = String::new();
-    io::stdin()
-        .read_line(&mut buf)
-        .expect("Failed to read from stdin");
-    buf.trim().to_string()
+    match io::stdin().read_line(&mut buf) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(buf.trim().to_string()),
+    }
 }
 
 /// Main user interface loop for the Knowledge Base Navigator.
@@ -254,10 +273,12 @@ fn kbn_ui() -> Result<(), KbnError> {
         println!();
         println!("============= GEMINI KNOWLEDGE BASE NAVIGATOR =============");
         println!();
-        print!("Enter entity names separated by space or a descriptive sentence (or type 'quit' to exit):\n> ");
-        io::stdout().flush().unwrap();
-
-        let prompt = read_line_trimmed();
+        let Some(prompt) = prompt_line(
+            "Enter entity names separated by space or a descriptive sentence (or type 'quit' to exit):\n> ",
+        ) else {
+            println!("\nGoodbye!");
+            return Ok(()); // end of input
+        };
 
         if prompt.eq_ignore_ascii_case("quit") || prompt.eq_ignore_ascii_case("q") {
             println!("Goodbye!");
@@ -296,10 +317,12 @@ fn kbn_ui() -> Result<(), KbnError> {
         println!("---------------------------");
 
         // --- Stage 2: User Selection & Deep Retrieval ---
-        print!("\nEnter the numbers of the entities you want detailed information for (space separated):\n> ");
-        io::stdout().flush().unwrap();
-
-        let selection_line = read_line_trimmed();
+        let Some(selection_line) = prompt_line(
+            "\nEnter the numbers of the entities you want detailed information for (space separated):\n> ",
+        ) else {
+            println!("\nGoodbye!");
+            return Ok(()); // end of input
+        };
         let indices = parse_selection_indices(&selection_line);
 
         if indices.is_empty() {

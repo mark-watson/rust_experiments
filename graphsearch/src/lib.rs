@@ -2,9 +2,35 @@
 //!
 //! Weighted directed-graph search: breadth-first search, depth-first
 //! search, and A* over a generic edge-list [`Graph`].
+//!
+//! ## Rust Concepts Covered
+//!
+//! - **Generics with trait bounds**: `Graph<T>` works for any node type
+//!   `T: Eq + Hash + Clone` (strings, integers, coordinates, ...)
+//! - **`VecDeque`**: FIFO queue for breadth-first search
+//! - **`BinaryHeap`**: priority queue for A* (turned into a min-heap by
+//!   reversing `Ord`)
+//! - **`HashMap`**: predecessor and best-cost bookkeeping
+//! - **Closures**: the A* heuristic is any `Fn(&T) -> f64`
+//!
+//! ## Example
+//!
+//! ```rust
+//! use graphsearch::{a_star, Graph};
+//!
+//! let mut g = Graph::new();
+//! g.add_edge("A", "B", 1.0);
+//! g.add_edge("B", "C", 1.0);
+//! g.add_edge("A", "C", 5.0);
+//!
+//! // A zero heuristic turns A* into Dijkstra's algorithm.
+//! let result = a_star(&g, &"A", &"C", |_| 0.0);
+//! assert_eq!(result.path, Some(vec!["A", "B", "C"]));
+//! assert_eq!(result.cost, 2.0);
+//! ```
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
 /// A directed edge in the graph.
@@ -15,7 +41,8 @@ pub struct Edge<T> {
     pub cost: f64,
 }
 
-impl<T: Eq + Hash + Clone> Edge<T> {
+impl<T> Edge<T> {
+    /// Create an edge from `from` to `to` with the given cost.
     pub fn new(from: T, to: T, cost: f64) -> Self {
         Edge { from, to, cost }
     }
@@ -28,14 +55,17 @@ pub struct Graph<T> {
 }
 
 impl<T: Eq + Hash + Clone> Graph<T> {
+    /// Create an empty graph.
     pub fn new() -> Self {
         Graph { edges: Vec::new() }
     }
 
+    /// Add a one-way edge from `from` to `to`.
     pub fn add_edge(&mut self, from: T, to: T, cost: f64) {
         self.edges.push(Edge::new(from, to, cost));
     }
 
+    /// Add a two-way edge: one edge in each direction with the same cost.
     pub fn add_edge_undirected(&mut self, a: T, b: T, cost: f64) {
         self.edges.push(Edge::new(a.clone(), b.clone(), cost));
         self.edges.push(Edge::new(b, a, cost));
@@ -50,14 +80,19 @@ impl<T: Eq + Hash + Clone> Graph<T> {
             .collect()
     }
 
-    /// All distinct nodes in the graph (derived from edges).
+    /// All distinct nodes in the graph, in the order they were first added.
     pub fn nodes(&self) -> Vec<T> {
-        let mut set = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
+        let mut nodes = Vec::new();
         for e in &self.edges {
-            set.insert(e.from.clone());
-            set.insert(e.to.clone());
+            for node in [&e.from, &e.to] {
+                // `insert` returns false if the node was already in the set.
+                if seen.insert(node.clone()) {
+                    nodes.push(node.clone());
+                }
+            }
         }
-        set.into_iter().collect()
+        nodes
     }
 }
 
@@ -133,28 +168,6 @@ where
     let mut visited = HashMap::new(); // node -> predecessor
     let mut visited_count = 0;
 
-    fn dfs_recursive<T: Eq + Hash + Clone>(
-        graph: &Graph<T>,
-        current: &T,
-        goal: &T,
-        visited: &mut HashMap<T, Option<T>>,
-        visited_count: &mut usize,
-    ) -> bool {
-        *visited_count += 1;
-        if current == goal {
-            return true;
-        }
-        for (neighbor, _cost) in graph.neighbors(current) {
-            if !visited.contains_key(&neighbor) {
-                visited.insert(neighbor.clone(), Some(current.clone()));
-                if dfs_recursive(graph, &neighbor, goal, visited, visited_count) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     visited.insert(start.clone(), None);
     let found = dfs_recursive(graph, start, goal, &mut visited, &mut visited_count);
 
@@ -172,6 +185,32 @@ where
     }
 }
 
+/// Recursive helper for [`dfs`]. Returns `true` once `goal` is reached.
+///
+/// `visited` maps each node we have seen to the node we came from, which is
+/// what `reconstruct_path` needs afterwards.
+fn dfs_recursive<T: Eq + Hash + Clone>(
+    graph: &Graph<T>,
+    current: &T,
+    goal: &T,
+    visited: &mut HashMap<T, Option<T>>,
+    visited_count: &mut usize,
+) -> bool {
+    *visited_count += 1;
+    if current == goal {
+        return true;
+    }
+    for (neighbor, _cost) in graph.neighbors(current) {
+        if !visited.contains_key(&neighbor) {
+            visited.insert(neighbor.clone(), Some(current.clone()));
+            if dfs_recursive(graph, &neighbor, goal, visited, visited_count) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 // ── A* Search ──────────────────────────────────────────────────────────────
 
 /// A* search: finds the lowest-cost path from `start` to `goal`.
@@ -184,7 +223,8 @@ where
     T: Eq + Hash + Clone,
     H: Fn(&T) -> f64,
 {
-    #[derive(Clone)]
+    // An entry in the priority queue. `BinaryHeap` is a *max*-heap, so the
+    // `Ord` impl below compares in reverse to pop the *lowest* f(n) first.
     struct State<T> {
         node: T,
         cost: f64,      // g(n): actual cost from start
@@ -222,6 +262,13 @@ where
     best_cost.insert(start.clone(), 0.0);
 
     while let Some(state) = open.pop() {
+        // Skip stale queue entries: a cheaper path to this node was found
+        // after this entry was pushed ("lazy deletion").
+        if let Some(&best) = best_cost.get(&state.node) {
+            if state.cost > best {
+                continue;
+            }
+        }
         visited_count += 1;
 
         if &state.node == goal {
@@ -230,13 +277,6 @@ where
                 cost: state.cost,
                 visited_count,
             };
-        }
-
-        // Skip if we've already found a better path to this node
-        if let Some(&best) = best_cost.get(&state.node) {
-            if state.cost > best {
-                continue;
-            }
         }
 
         for (neighbor, edge_cost) in graph.neighbors(&state.node) {
@@ -268,6 +308,8 @@ where
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
+/// Follow the `came_from` links backwards from `goal` to `start`, then
+/// reverse the result so the path reads start → goal.
 fn reconstruct_path<T: Eq + Hash + Clone>(
     came_from: &HashMap<T, Option<T>>,
     start: &T,
@@ -427,6 +469,12 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(result.cost, expected);
+    }
+
+    #[test]
+    fn test_nodes_in_insertion_order() {
+        let g = build_test_graph();
+        assert_eq!(g.nodes(), vec!["A", "B", "C", "D", "E"]);
     }
 
     #[test]

@@ -1,5 +1,10 @@
 use genetic::GeneticAlgorithm;
 
+/// Format genes as a bit string such as "1011".
+fn bits_to_string(genes: &[bool]) -> String {
+    genes.iter().map(|&b| if b { '1' } else { '0' }).collect()
+}
+
 fn main() {
     // === OneMax problem ===
     // Goal: maximize the number of 'true' bits in a 20-bit chromosome
@@ -25,9 +30,7 @@ fn main() {
     }
 
     println!("\nFinal best fitness: {:.0} / 20", ga.best_fitness());
-    let best = ga.best_genes();
-    let bits: String = best.iter().map(|&b| if b { '1' } else { '0' }).collect();
-    println!("Best chromosome:    {bits}");
+    println!("Best chromosome:    {}", bits_to_string(ga.best_genes()));
 
     // === Target pattern problem ===
     // Goal: evolve toward a specific bit pattern
@@ -36,14 +39,15 @@ fn main() {
     let target = vec![
         true, false, true, true, false, true, false, false, true, true,
     ];
-    let target_display: String = target.iter().map(|&b| if b { '1' } else { '0' }).collect();
-    println!("Target pattern: {target_display}");
+    println!("Target pattern: {}", bits_to_string(&target));
 
-    let target_clone = target.clone();
+    // The closure needs its own copy of the target: `move` transfers
+    // ownership of `target_copy` into the closure.
+    let target_copy = target.clone();
     let mut ga = GeneticAlgorithm::new(10, 30, move |genes: &[bool]| {
         genes
             .iter()
-            .zip(target_clone.iter())
+            .zip(target_copy.iter())
             .filter(|(&a, &b)| a == b)
             .count() as f64
     });
@@ -52,9 +56,7 @@ fn main() {
         ga.evolve();
     }
 
-    let best = ga.best_genes();
-    let result: String = best.iter().map(|&b| if b { '1' } else { '0' }).collect();
-    println!("Best result:    {result}");
+    println!("Best result:    {}", bits_to_string(ga.best_genes()));
     println!("Fitness: {:.0} / {}", ga.best_fitness(), target.len());
 
     println!("\nAll examples completed successfully!");

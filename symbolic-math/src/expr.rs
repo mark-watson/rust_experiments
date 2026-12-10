@@ -325,7 +325,8 @@ impl Polynomial {
             })
             .collect();
 
-        sorted.sort_by(|a, b| b.exponent.cmp(&a.exponent));
+        // `Reverse` flips the ordering, giving descending exponents.
+        sorted.sort_by_key(|t| std::cmp::Reverse(t.exponent));
 
         Self {
             var_name: var_name.to_string(),

@@ -50,14 +50,24 @@ The `mazesearch` crate uses adjacency lists with integer node indices. This is t
 Nodes are `usize` indices (0 to `n-1`). Edges are stored as adjacency lists — a `Vec<Vec<usize>>` where `adjacency[i]` contains all nodes connected to node `i`. Optional string labels give nodes human-readable names for display:
 
 ```rust
+/// An undirected graph using adjacency lists.
+///
+/// # Rust Concept: Struct with methods
+///
+/// Rust structs hold data; methods are defined in separate `impl` blocks.
+/// This separates data layout from behavior.
 #[derive(Debug, Clone)]
 pub struct Graph {
+    /// Number of nodes in the graph.
     pub num_nodes: usize,
+    /// Adjacency list: for each node, a list of connected node indices.
     adjacency: Vec<Vec<usize>>,
+    /// Node labels (optional, for display).
     pub labels: Vec<String>,
 }
 
 impl Graph {
+    /// Create a new graph with `n` nodes and no edges.
     pub fn new(n: usize) -> Self {
         let labels: Vec<String> = (0..n).map(|i| format!("node_{i}")).collect();
         Self {
@@ -67,6 +77,7 @@ impl Graph {
         }
     }
 
+    /// Create a graph with named nodes.
     pub fn with_labels(labels: Vec<String>) -> Self {
         let n = labels.len();
         Self {
@@ -76,23 +87,41 @@ impl Graph {
         }
     }
 
+    /// Add an undirected edge between nodes `a` and `b`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if either index is out of bounds. Use [`Graph::try_add_edge`]
+    /// for a checked version.
     pub fn add_edge(&mut self, a: usize, b: usize) {
-        assert!(a < self.num_nodes && b < self.num_nodes);
+        self.try_add_edge(a, b).expect("Node index out of bounds");
+    }
+
+    /// Add an undirected edge, returning an error message on bad indices.
+    pub fn try_add_edge(&mut self, a: usize, b: usize) -> Result<(), String> {
+        if a >= self.num_nodes || b >= self.num_nodes {
+            return Err(format!(
+                "node index out of bounds: graph has {} nodes, got {a} and {b}",
+                self.num_nodes
+            ));
+        }
         if !self.adjacency[a].contains(&b) {
             self.adjacency[a].push(b);
         }
-        if !self.adjacency[b].contains(&a) {
+        if a != b && !self.adjacency[b].contains(&a) {
             self.adjacency[b].push(a);
         }
+        Ok(())
     }
 
+    /// Get the neighbors of a node.
     pub fn neighbors(&self, node: usize) -> &[usize] {
         &self.adjacency[node]
     }
 }
 ```
 
-`add_edge` is symmetric — every edge is recorded in both directions, making this an undirected graph. Duplicate edges are silently ignored. The `neighbors` method returns a `&[usize]` slice — a borrowed view into the adjacency list — which allows callers to iterate over neighbors without copying.
+`add_edge` is symmetric — every edge is recorded in both directions, making this an undirected graph. Duplicate edges are silently ignored. There are two versions: `try_add_edge` returns a `Result`, reporting an out-of-range node index as an `Err` the caller can handle, while `add_edge` is a convenience wrapper that panics with a clear message instead. This "checked + panicking" pair is a common Rust API pattern (compare `Vec::get`, which returns an `Option`, with indexing `v[i]`, which panics). The `neighbors` method returns a `&[usize]` slice — a borrowed view into the adjacency list — which allows callers to iterate over neighbors without copying.
 
 ### Rust Concept: `VecDeque` for BFS Queues
 
@@ -135,11 +164,14 @@ pub struct BreadthFirst;
 
 impl GraphSearch for BreadthFirst {
     fn find_path(&self, graph: &Graph, start: usize, goal: usize) -> Option<Vec<usize>> {
+        let n = graph.num_nodes;
+        if start >= n || goal >= n {
+            return None;
+        }
         if start == goal {
             return Some(vec![start]);
         }
 
-        let n = graph.num_nodes;
         let mut visited = vec![false; n];
         let mut predecessor: Vec<Option<usize>> = vec![None; n];
         let mut queue = VecDeque::new();
@@ -155,16 +187,19 @@ impl GraphSearch for BreadthFirst {
                     queue.push_back(neighbor);
 
                     if neighbor == goal {
+                        // Reconstruct path by following predecessors
                         return Some(reconstruct_path(&predecessor, start, goal));
                     }
                 }
             }
         }
 
-        None
+        None // No path found
     }
 
-    fn name(&self) -> &str { "BFS" }
+    fn name(&self) -> &str {
+        "BFS"
+    }
 }
 ```
 
@@ -179,6 +214,9 @@ pub struct DepthFirst;
 
 impl GraphSearch for DepthFirst {
     fn find_path(&self, graph: &Graph, start: usize, goal: usize) -> Option<Vec<usize>> {
+        if start >= graph.num_nodes || goal >= graph.num_nodes {
+            return None;
+        }
         let mut visited = vec![false; graph.num_nodes];
         let mut path = Vec::new();
         if dfs_helper(graph, start, goal, &mut visited, &mut path) {
@@ -188,14 +226,17 @@ impl GraphSearch for DepthFirst {
         }
     }
 
-    fn name(&self) -> &str { "DFS" }
+    fn name(&self) -> &str {
+        "DFS"
+    }
 }
 
+/// Recursive DFS helper.
 fn dfs_helper(
     graph: &Graph,
     current: usize,
     goal: usize,
-    visited: &mut Vec<bool>,
+    visited: &mut [bool],
     path: &mut Vec<usize>,
 ) -> bool {
     visited[current] = true;
@@ -206,17 +247,17 @@ fn dfs_helper(
     }
 
     for &neighbor in graph.neighbors(current) {
-        if !visited[neighbor] {
-            if dfs_helper(graph, neighbor, goal, visited, path) {
-                return true;
-            }
+        if !visited[neighbor] && dfs_helper(graph, neighbor, goal, visited, path) {
+            return true;
         }
     }
 
-    path.pop(); // Backtrack — remove current from path on failure
+    path.pop(); // Backtrack
     false
 }
 ```
+
+Note the parameter `visited: &mut [bool]`: a mutable *slice* rather than `&mut Vec<bool>`. The helper only reads and writes existing elements, never grows the vector, so a slice is the more general (and more idiomatic) type. A `&mut Vec<bool>` converts to it automatically at the call site.
 
 The critical line is `path.pop()`. When DFS has explored all neighbors of `current` without finding the goal, it removes `current` from the path before returning `false`. This backtracking unwinds the path to the last branch point, ready to try a different direction. The path vector always contains exactly the nodes on the current depth-first search branch.
 
@@ -260,13 +301,19 @@ Graph: A--B--C
        D--E--F
 
 === Breadth-First Search (A → F) ===
-Path: A → D → E → F (length 3)
+Path: A → B → C → F (length 3)
 
 === Depth-First Search (A → F) ===
 Path: A → B → C → F (length 3)
+
+=== Disconnected graph ===
+Graph: 0--1  2--3 (disconnected)
+BFS: No path from 0 to 3 (as expected)
+
+All examples completed successfully!
 ```
 
-BFS and DFS found paths of the same length here because the graph is small and symmetric. In a larger, denser graph, BFS would find the genuinely shortest path while DFS might find a much longer one.
+BFS and DFS found the same path here because the graph is small and A's first neighbor (B) happens to lie on a shortest route. Both A → B → C → F and A → D → E → F have three edges; BFS returns whichever it reaches first, which depends on the order edges were added. In a larger, denser graph, BFS would still find a genuinely shortest path while DFS might find a much longer one.
 
 ### Build and Test
 
@@ -278,11 +325,12 @@ cargo run -p mazesearch --example example
 
 ## Part 2 — graphsearch: Generic Weighted Graphs
 
-The `graphsearch` crate generalizes the search algorithms over any node type `T` satisfying `Eq + Hash + Clone + Debug`. Edges carry `f64` cost values, enabling weighted search and the A\* algorithm.
+The `graphsearch` crate generalizes the search algorithms over any node type `T` satisfying `Eq + Hash + Clone`. Edges carry `f64` cost values, enabling weighted search and the A\* algorithm.
 
 ### Generic Graph Representation
 
 ```rust
+/// A directed edge in the graph.
 #[derive(Debug, Clone)]
 pub struct Edge<T> {
     pub from: T,
@@ -290,21 +338,37 @@ pub struct Edge<T> {
     pub cost: f64,
 }
 
+impl<T> Edge<T> {
+    /// Create an edge from `from` to `to` with the given cost.
+    pub fn new(from: T, to: T, cost: f64) -> Self {
+        Edge { from, to, cost }
+    }
+}
+
+/// A graph of nodes connected by weighted, directed edges.
 #[derive(Debug, Clone)]
 pub struct Graph<T> {
     edges: Vec<Edge<T>>,
 }
 
 impl<T: Eq + Hash + Clone> Graph<T> {
+    /// Create an empty graph.
+    pub fn new() -> Self {
+        Graph { edges: Vec::new() }
+    }
+
+    /// Add a one-way edge from `from` to `to`.
     pub fn add_edge(&mut self, from: T, to: T, cost: f64) {
         self.edges.push(Edge::new(from, to, cost));
     }
 
+    /// Add a two-way edge: one edge in each direction with the same cost.
     pub fn add_edge_undirected(&mut self, a: T, b: T, cost: f64) {
         self.edges.push(Edge::new(a.clone(), b.clone(), cost));
         self.edges.push(Edge::new(b, a, cost));
     }
 
+    /// Returns neighbors reachable from `node`, as (neighbor, edge_cost) pairs.
     pub fn neighbors(&self, node: &T) -> Vec<(T, f64)> {
         self.edges
             .iter()
@@ -312,8 +376,27 @@ impl<T: Eq + Hash + Clone> Graph<T> {
             .map(|e| (e.to.clone(), e.cost))
             .collect()
     }
+
+    /// All distinct nodes in the graph, in the order they were first added.
+    pub fn nodes(&self) -> Vec<T> {
+        let mut seen = HashSet::new();
+        let mut nodes = Vec::new();
+        for e in &self.edges {
+            for node in [&e.from, &e.to] {
+                // `insert` returns false if the node was already in the set.
+                if seen.insert(node.clone()) {
+                    nodes.push(node.clone());
+                }
+            }
+        }
+        nodes
+    }
 }
 ```
+
+`nodes()` uses a `HashSet` to remember which nodes it has already seen (`insert` returns `false` for duplicates) but collects the result into a `Vec` in first-seen order. Returning the set itself would be simpler, but `HashSet` iteration order is randomized in Rust, so the example program's output would change from run to run.
+
+Notice also that `impl<T> Edge<T>` has no trait bounds: creating an edge doesn't need to compare or hash nodes, so we don't require it. Only the `Graph` methods that do compare nodes ask for `Eq + Hash + Clone`.
 
 ### Rust Concept: Generics with Trait Bounds
 
@@ -351,23 +434,33 @@ The key requirement is that `h(n)` must be **admissible**: it must never overest
 A\* needs to expand the node with the lowest `f(n) = g(n) + h(n)` at each step — a min-priority queue. Rust's `BinaryHeap` is a max-heap by default. To make it behave as a min-heap, we implement `Ord` on our `State` struct with reversed comparison:
 
 ```rust
-#[derive(Clone)]
+// An entry in the priority queue. `BinaryHeap` is a *max*-heap, so the
+// `Ord` impl below compares in reverse to pop the *lowest* f(n) first.
 struct State<T> {
     node: T,
-    cost: f64,       // g(n): actual cost from start
-    estimated: f64,  // f(n) = g(n) + h(n)
+    cost: f64,      // g(n): actual cost from start
+    estimated: f64, // f(n) = g(n) + h(n)
 }
 
+impl<T: Eq> PartialEq for State<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.estimated == other.estimated
+    }
+}
+impl<T: Eq> Eq for State<T> {}
 impl<T: Eq> Ord for State<T> {
     fn cmp(&self, other: &Self) -> Ordering {
-        other.estimated
-            .partial_cmp(&self.estimated)
-            .unwrap_or(Ordering::Equal)
+        other.estimated.total_cmp(&self.estimated)
+    }
+}
+impl<T: Eq> PartialOrd for State<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 ```
 
-By comparing `other.estimated` against `self.estimated` (reversed), the `BinaryHeap` pops the state with the **smallest** `f(n)` first — exactly what A\* requires.
+By comparing `other.estimated` against `self.estimated` (reversed), the `BinaryHeap` pops the state with the **smallest** `f(n)` first — exactly what A\* requires. We use `f64::total_cmp`, which gives a total order over all floats (including NaN), so `cmp` never has to guess. `Ord` requires `Eq` and `PartialOrd` as well; we implement them consistently with `cmp`, comparing only the `estimated` field.
 
 #### Closures for Heuristics
 
@@ -376,19 +469,32 @@ The heuristic is passed as a generic closure `H: Fn(&T) -> f64`. This lets calle
 ```rust
 pub fn a_star<T, H>(graph: &Graph<T>, start: &T, goal: &T, heuristic: H) -> SearchResult<T>
 where
-    T: Eq + Hash + Clone + fmt::Debug,
+    T: Eq + Hash + Clone,
     H: Fn(&T) -> f64,
 {
+    // (State struct and its Ord impls shown above)
+
     let mut open = BinaryHeap::new();
     let mut best_cost: HashMap<T, f64> = HashMap::new();
     let mut came_from: HashMap<T, Option<T>> = HashMap::new();
     let mut visited_count = 0;
 
     let h_start = heuristic(start);
-    open.push(State { node: start.clone(), cost: 0.0, estimated: h_start });
+    open.push(State {
+        node: start.clone(),
+        cost: 0.0,
+        estimated: h_start,
+    });
     best_cost.insert(start.clone(), 0.0);
 
     while let Some(state) = open.pop() {
+        // Skip stale queue entries: a cheaper path to this node was found
+        // after this entry was pushed ("lazy deletion").
+        if let Some(&best) = best_cost.get(&state.node) {
+            if state.cost > best {
+                continue;
+            }
+        }
         visited_count += 1;
 
         if &state.node == goal {
@@ -397,11 +503,6 @@ where
                 cost: state.cost,
                 visited_count,
             };
-        }
-
-        // Skip stale entries — a better path to this node was already found
-        if let Some(&best) = best_cost.get(&state.node) {
-            if state.cost > best { continue; }
         }
 
         for (neighbor, edge_cost) in graph.neighbors(&state.node) {
@@ -415,16 +516,24 @@ where
                 best_cost.insert(neighbor.clone(), new_cost);
                 came_from.insert(neighbor.clone(), Some(state.node.clone()));
                 let estimated = new_cost + heuristic(&neighbor);
-                open.push(State { node: neighbor, cost: new_cost, estimated });
+                open.push(State {
+                    node: neighbor,
+                    cost: new_cost,
+                    estimated,
+                });
             }
         }
     }
 
-    SearchResult { path: None, cost: 0.0, visited_count }
+    SearchResult {
+        path: None,
+        cost: 0.0,
+        visited_count,
+    }
 }
 ```
 
-The `best_cost` map stores the cheapest known path cost to each node. When we pop a state whose cost exceeds the recorded best, we skip it — a shorter route to that node was found via a different path while this entry sat in the queue. This *lazy deletion* pattern avoids the complexity of updating the priority queue when a better path is found.
+The `best_cost` map stores the cheapest known path cost to each node. When we pop a state whose cost exceeds the recorded best, we skip it — a shorter route to that node was found via a different path while this entry sat in the queue. This *lazy deletion* pattern avoids the complexity of updating the priority queue when a better path is found. The skip happens before `visited_count` is incremented, so stale entries are not counted as visited nodes.
 
 #### Dijkstra's Algorithm as a Special Case
 
@@ -437,19 +546,29 @@ let result = a_star(&graph, &"A", &"D", |_| 0.0);
 ### Example: Weighted Shortest Path
 
 ```
-Graph nodes: ["D", "B", "A", "E", "C"]
+Graph nodes: ["A", "B", "C", "D", "E"]
 
 BFS from A to D:
-  path:  Some(["A", "B", "D"])       // shortest by edge count (2 edges)
+  path:  Some(["A", "B", "D"])
+  cost:  4
   visited 4 nodes
+
+DFS from A to D:
+  path:  Some(["A", "B", "D"])
+  cost:  4
+  visited 3 nodes
 
 A* from A to D:
-  path:  Some(["A", "B", "E", "D"])  // lowest cost (1 + 1 + 1 = 3)
+  path:  Some(["A", "B", "E", "D"])
   cost:  3
   visited 4 nodes
+
+A* from Y to X (unreachable):
+  path:  None
+  visited 2 nodes
 ```
 
-BFS finds the 2-edge path A→B→D with total cost 4 (1+3). A\* finds the 3-edge path A→B→E→D with total cost 3 (1+1+1). BFS minimizes edge count; A\* minimizes total cost. In real route planning, the A\* result is almost always what the user wants.
+BFS finds the 2-edge path A→B→D with total cost 4 (1+3). DFS happens to find the same path here, after visiting fewer nodes. A\* finds the 3-edge path A→B→E→D with total cost 3 (1+1+1). BFS minimizes edge count; A\* minimizes total cost. In real route planning, the A\* result is almost always what the user wants.
 
 
 ## Algorithm Comparison

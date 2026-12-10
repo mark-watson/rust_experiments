@@ -7,7 +7,7 @@ use microgpt::infer::run_inference;
 use microgpt::model::{init_model, ModelConfig};
 use microgpt::train::run_training;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 
 use rand::seq::SliceRandom;
@@ -31,13 +31,11 @@ fn main() {
     println!("num docs: {}", docs.len());
 
     // --- Build character vocabulary (sorted for determinism) ---
-    let mut charset_set = BTreeSet::new();
-    for doc in &docs {
-        for ch in doc.chars() {
-            charset_set.insert(ch);
-        }
-    }
-    let charset: String = charset_set.into_iter().collect();
+    // A BTreeSet keeps its items sorted and drops duplicates.
+    let charset_set: BTreeSet<char> = docs.iter().flat_map(|doc| doc.chars()).collect();
+    // Token id = position in this Vec. (A `Vec<char>` rather than a `String`,
+    // because String offsets count bytes, not characters.)
+    let charset: Vec<char> = charset_set.into_iter().collect();
     let bos = charset.len(); // BOS/EOS token is one past the last char
     let vocab_size = bos + 1;
     println!("vocab size: {}", vocab_size);
@@ -57,13 +55,11 @@ fn main() {
     println!("num params: {}", params.len());
 
     // --- Tokenize documents: map each char to its index in charset ---
+    let char_to_token: HashMap<char, usize> =
+        charset.iter().enumerate().map(|(i, &ch)| (ch, i)).collect();
     let token_docs: Vec<Vec<usize>> = docs
         .iter()
-        .map(|doc| {
-            doc.chars()
-                .map(|ch| charset.find(ch).expect("char not in vocab"))
-                .collect()
-        })
+        .map(|doc| doc.chars().map(|ch| char_to_token[&ch]).collect())
         .collect();
 
     // --- Train (override with MICROGPT_STEPS for quick smoke runs) ---

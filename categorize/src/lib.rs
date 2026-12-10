@@ -5,7 +5,7 @@
 //!
 //! ## Rust Concepts Covered
 //!
-//! - **Enums & structs**: `CategoryScore`, `SentenceScore`, `Category`
+//! - **Structs**: `Category`, `CategoryScore`, `SentenceScore`
 //! - **`sort_by`**: Sorting with closures and `f64::total_cmp`
 //! - **`Vec::retain`**: In-place filtering
 //! - **`HashMap<String, f64>`**: Keyword weight maps
@@ -17,8 +17,8 @@
 //! ```rust
 //! use categorize::{categorize, default_categories};
 //!
-//! let text = "The stock market crashed and the economy is in recession";
-//! let words: Vec<String> = text.split_whitespace().map(String::from).collect();
+//! let text = "The stock market crashed and the economy is in recession.";
+//! let words = categorize::words_from_text(text);
 //! let cats = default_categories();
 //! let scores = categorize(&words, &cats);
 //! assert!(scores[0].name == "economy");
@@ -47,176 +47,224 @@ pub struct CategoryScore {
 /// A scored sentence for summarization.
 #[derive(Debug, Clone)]
 pub struct SentenceScore {
+    /// Position of the sentence in the original document (0 = first).
+    pub position: usize,
     pub text: String,
     pub score: f64,
+}
+
+// ---------------------------------------------------------------------------
+// Tokenizing
+// ---------------------------------------------------------------------------
+
+/// Split text into words, with sentence punctuation (`. ! ? ; ,`) as
+/// separate tokens.
+///
+/// `summarize` needs to see sentence-ending punctuation as its own token, so
+/// `"Prices rose."` becomes `["Prices", "rose", "."]`.
+///
+/// # Examples
+///
+/// ```
+/// let words = categorize::words_from_text("Prices rose, sharply. Why?");
+/// assert_eq!(words, vec!["Prices", "rose", ",", "sharply", ".", "Why", "?"]);
+/// ```
+pub fn words_from_text(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for raw in text.split_whitespace() {
+        // Peel trailing punctuation off the end of the word, e.g. "rose,"
+        let word = raw.trim_end_matches(['.', '!', '?', ';', ',']);
+        if !word.is_empty() {
+            words.push(word.to_string());
+        }
+        // Each punctuation character we removed becomes its own token.
+        for ch in raw[word.len()..].chars() {
+            words.push(ch.to_string());
+        }
+    }
+    words
 }
 
 // ---------------------------------------------------------------------------
 // Default categories (inline data — no external files)
 // ---------------------------------------------------------------------------
 
+/// Build a `Category` from a name and a list of `(keyword, weight)` pairs.
+///
+/// This small helper keeps the data tables below easy to read: we write
+/// plain `&str` literals and convert them to owned `String`s in one place.
+pub fn category(name: &str, keywords: &[(&str, f64)]) -> Category {
+    Category {
+        name: name.to_string(),
+        keywords: keywords
+            .iter()
+            .map(|&(word, weight)| (word.to_string(), weight))
+            .collect(),
+    }
+}
+
 /// Return the built-in set of topic categories with keyword weights.
 ///
 /// Derived from the CL `categorize_summarize` data tables.
 pub fn default_categories() -> Vec<Category> {
     vec![
-        Category {
-            name: "economy".into(),
-            keywords: HashMap::from([
-                ("debt".into(), 3826.0),
-                ("money".into(), 1809.0),
-                ("business".into(), 1631.0),
-                ("tax".into(), 1572.0),
-                ("poverty".into(), 1512.0),
-                ("economy".into(), 1097.0),
-                ("corporate".into(), 1038.0),
-                ("credit".into(), 889.0),
-                ("budget".into(), 889.0),
-                ("government".into(), 889.0),
-                ("spending".into(), 800.0),
-                ("consumer".into(), 800.0),
-                ("prices".into(), 711.0),
-                ("financial".into(), 652.0),
-                ("economic".into(), 622.0),
-                ("jobs".into(), 622.0),
-                ("income".into(), 593.0),
-                ("price".into(), 563.0),
-                ("interest".into(), 563.0),
-                ("rate".into(), 533.0),
-                ("market".into(), 533.0),
-                ("stock".into(), 504.0),
-                ("taxes".into(), 504.0),
-                ("markets".into(), 474.0),
-                ("insurance".into(), 474.0),
-                ("company".into(), 474.0),
-                ("gdp".into(), 415.0),
-                ("mortgage".into(), 504.0),
-            ]),
-        },
-        Category {
-            name: "health".into(),
-            keywords: HashMap::from([
-                ("health".into(), 3500.0),
-                ("medical".into(), 2800.0),
-                ("disease".into(), 2400.0),
-                ("patients".into(), 2200.0),
-                ("treatment".into(), 2000.0),
-                ("hospital".into(), 1800.0),
-                ("doctor".into(), 1600.0),
-                ("clinical".into(), 1400.0),
-                ("drug".into(), 1200.0),
-                ("cancer".into(), 1100.0),
-                ("symptoms".into(), 1000.0),
-                ("diagnosis".into(), 950.0),
-                ("therapy".into(), 900.0),
-                ("surgery".into(), 850.0),
-                ("vaccine".into(), 800.0),
-                ("infection".into(), 750.0),
-                ("medicine".into(), 700.0),
-                ("pharmaceutical".into(), 650.0),
-                ("nurse".into(), 600.0),
-                ("wellness".into(), 550.0),
-            ]),
-        },
-        Category {
-            name: "politics".into(),
-            keywords: HashMap::from([
-                ("president".into(), 3200.0),
-                ("congress".into(), 2800.0),
-                ("election".into(), 2600.0),
-                ("vote".into(), 2400.0),
-                ("democrat".into(), 2200.0),
-                ("republican".into(), 2200.0),
-                ("senator".into(), 2000.0),
-                ("political".into(), 1800.0),
-                ("campaign".into(), 1600.0),
-                ("legislation".into(), 1400.0),
-                ("policy".into(), 1200.0),
-                ("governor".into(), 1100.0),
-                ("party".into(), 1000.0),
-                ("conservative".into(), 950.0),
-                ("liberal".into(), 900.0),
-                ("reform".into(), 850.0),
-                ("bill".into(), 800.0),
-                ("amendment".into(), 750.0),
-                ("debate".into(), 700.0),
-                ("administration".into(), 650.0),
-            ]),
-        },
-        Category {
-            name: "technology".into(),
-            keywords: HashMap::from([
-                ("software".into(), 3200.0),
-                ("computer".into(), 2800.0),
-                ("internet".into(), 2600.0),
-                ("data".into(), 2400.0),
-                ("digital".into(), 2200.0),
-                ("technology".into(), 2000.0),
-                ("algorithm".into(), 1800.0),
-                ("programming".into(), 1600.0),
-                ("artificial".into(), 1400.0),
-                ("intelligence".into(), 1400.0),
-                ("machine".into(), 1200.0),
-                ("learning".into(), 1200.0),
-                ("cloud".into(), 1100.0),
-                ("network".into(), 1000.0),
-                ("database".into(), 950.0),
-                ("security".into(), 900.0),
-                ("code".into(), 850.0),
-                ("hardware".into(), 800.0),
-                ("processor".into(), 750.0),
-                ("silicon".into(), 700.0),
-            ]),
-        },
-        Category {
-            name: "sports".into(),
-            keywords: HashMap::from([
-                ("game".into(), 3000.0),
-                ("team".into(), 2800.0),
-                ("player".into(), 2600.0),
-                ("season".into(), 2400.0),
-                ("championship".into(), 2200.0),
-                ("coach".into(), 2000.0),
-                ("score".into(), 1800.0),
-                ("league".into(), 1600.0),
-                ("football".into(), 1400.0),
-                ("basketball".into(), 1400.0),
-                ("baseball".into(), 1400.0),
-                ("soccer".into(), 1400.0),
-                ("win".into(), 1200.0),
-                ("match".into(), 1100.0),
-                ("tournament".into(), 1000.0),
-                ("athlete".into(), 950.0),
-                ("stadium".into(), 900.0),
-                ("training".into(), 850.0),
-                ("record".into(), 800.0),
-            ]),
-        },
-        Category {
-            name: "science".into(),
-            keywords: HashMap::from([
-                ("research".into(), 3200.0),
-                ("study".into(), 2800.0),
-                ("experiment".into(), 2600.0),
-                ("theory".into(), 2400.0),
-                ("scientist".into(), 2200.0),
-                ("discovery".into(), 2000.0),
-                ("physics".into(), 1800.0),
-                ("chemistry".into(), 1600.0),
-                ("biology".into(), 1400.0),
-                ("evolution".into(), 1200.0),
-                ("quantum".into(), 1100.0),
-                ("atom".into(), 1000.0),
-                ("molecule".into(), 950.0),
-                ("genome".into(), 900.0),
-                ("hypothesis".into(), 850.0),
-                ("laboratory".into(), 800.0),
-                ("observation".into(), 750.0),
-                ("evidence".into(), 700.0),
-                ("species".into(), 650.0),
-                ("climate".into(), 600.0),
-            ]),
-        },
+        category(
+            "economy",
+            &[
+                ("debt", 3826.0),
+                ("money", 1809.0),
+                ("business", 1631.0),
+                ("tax", 1572.0),
+                ("poverty", 1512.0),
+                ("economy", 1097.0),
+                ("corporate", 1038.0),
+                ("credit", 889.0),
+                ("budget", 889.0),
+                ("government", 889.0),
+                ("spending", 800.0),
+                ("consumer", 800.0),
+                ("prices", 711.0),
+                ("financial", 652.0),
+                ("economic", 622.0),
+                ("jobs", 622.0),
+                ("income", 593.0),
+                ("price", 563.0),
+                ("interest", 563.0),
+                ("rate", 533.0),
+                ("market", 533.0),
+                ("stock", 504.0),
+                ("taxes", 504.0),
+                ("markets", 474.0),
+                ("insurance", 474.0),
+                ("company", 474.0),
+                ("gdp", 415.0),
+                ("mortgage", 504.0),
+            ],
+        ),
+        category(
+            "health",
+            &[
+                ("health", 3500.0),
+                ("medical", 2800.0),
+                ("disease", 2400.0),
+                ("patients", 2200.0),
+                ("treatment", 2000.0),
+                ("hospital", 1800.0),
+                ("doctor", 1600.0),
+                ("clinical", 1400.0),
+                ("drug", 1200.0),
+                ("cancer", 1100.0),
+                ("symptoms", 1000.0),
+                ("diagnosis", 950.0),
+                ("therapy", 900.0),
+                ("surgery", 850.0),
+                ("vaccine", 800.0),
+                ("infection", 750.0),
+                ("medicine", 700.0),
+                ("pharmaceutical", 650.0),
+                ("nurse", 600.0),
+                ("wellness", 550.0),
+            ],
+        ),
+        category(
+            "politics",
+            &[
+                ("president", 3200.0),
+                ("congress", 2800.0),
+                ("election", 2600.0),
+                ("vote", 2400.0),
+                ("democrat", 2200.0),
+                ("republican", 2200.0),
+                ("senator", 2000.0),
+                ("political", 1800.0),
+                ("campaign", 1600.0),
+                ("legislation", 1400.0),
+                ("policy", 1200.0),
+                ("governor", 1100.0),
+                ("party", 1000.0),
+                ("conservative", 950.0),
+                ("liberal", 900.0),
+                ("reform", 850.0),
+                ("bill", 800.0),
+                ("amendment", 750.0),
+                ("debate", 700.0),
+                ("administration", 650.0),
+            ],
+        ),
+        category(
+            "technology",
+            &[
+                ("software", 3200.0),
+                ("computer", 2800.0),
+                ("internet", 2600.0),
+                ("data", 2400.0),
+                ("digital", 2200.0),
+                ("technology", 2000.0),
+                ("algorithm", 1800.0),
+                ("programming", 1600.0),
+                ("artificial", 1400.0),
+                ("intelligence", 1400.0),
+                ("machine", 1200.0),
+                ("learning", 1200.0),
+                ("cloud", 1100.0),
+                ("network", 1000.0),
+                ("database", 950.0),
+                ("security", 900.0),
+                ("code", 850.0),
+                ("hardware", 800.0),
+                ("processor", 750.0),
+                ("silicon", 700.0),
+            ],
+        ),
+        category(
+            "sports",
+            &[
+                ("game", 3000.0),
+                ("team", 2800.0),
+                ("player", 2600.0),
+                ("season", 2400.0),
+                ("championship", 2200.0),
+                ("coach", 2000.0),
+                ("score", 1800.0),
+                ("league", 1600.0),
+                ("football", 1400.0),
+                ("basketball", 1400.0),
+                ("baseball", 1400.0),
+                ("soccer", 1400.0),
+                ("win", 1200.0),
+                ("match", 1100.0),
+                ("tournament", 1000.0),
+                ("athlete", 950.0),
+                ("stadium", 900.0),
+                ("training", 850.0),
+                ("record", 800.0),
+            ],
+        ),
+        category(
+            "science",
+            &[
+                ("research", 3200.0),
+                ("study", 2800.0),
+                ("experiment", 2600.0),
+                ("theory", 2400.0),
+                ("scientist", 2200.0),
+                ("discovery", 2000.0),
+                ("physics", 1800.0),
+                ("chemistry", 1600.0),
+                ("biology", 1400.0),
+                ("evolution", 1200.0),
+                ("quantum", 1100.0),
+                ("atom", 1000.0),
+                ("molecule", 950.0),
+                ("genome", 900.0),
+                ("hypothesis", 850.0),
+                ("laboratory", 800.0),
+                ("observation", 750.0),
+                ("evidence", 700.0),
+                ("species", 650.0),
+                ("climate", 600.0),
+            ],
+        ),
     ]
 }
 
@@ -284,13 +332,14 @@ pub fn categorize(words: &[String], categories: &[Category]) -> Vec<CategoryScor
 /// Perform extractive summarization by scoring sentences based on
 /// how many category-relevant words they contain.
 ///
-/// Returns the top sentences (up to 3) joined into a summary string.
+/// `words` should contain sentence punctuation as separate tokens; use
+/// [`words_from_text`] to produce them. Returns the best sentences (up to 3),
+/// in their original document order, joined into a summary string.
 ///
-/// # Rust Concept: `Vec::retain` and `sort_by`
+/// # Rust Concept: `sort_by`, `truncate`, and `sort_by_key`
 ///
-/// `retain` filters a `Vec` in-place, keeping only elements matching
-/// the predicate. Combined with `sort_by`, this provides efficient
-/// filtering and ordering.
+/// We sort by score, `truncate` the `Vec` to the best three in place, then
+/// sort again by position to restore document order.
 pub fn summarize(
     words: &[String],
     categories: &[CategoryScore],
@@ -314,49 +363,65 @@ pub fn summarize(
     let mut sentences: Vec<SentenceScore> = Vec::new();
     let mut current_sentence: Vec<String> = Vec::new();
     let mut score: f64 = 0.0;
+    let mut position = 0;
 
     for w in words {
-        let lw = w.to_lowercase();
-        if let Some(&weight) = weight_map.get(&lw) {
+        if let Some(&weight) = weight_map.get(&w.to_lowercase()) {
             score += weight;
         }
         current_sentence.push(w.clone());
 
-        if w == "." || w == "!" || w == "?" || w == ";" {
+        let end_of_sentence = matches!(w.as_str(), "." | "!" | "?" | ";");
+        if end_of_sentence {
             let len = current_sentence.len();
+            // Skip fragments and run-on sentences.
             if len > 4 && len < 30 {
+                // Keyword density: score per word, so long sentences
+                // don't win just by being long.
                 let sentence_score = score / (1 + len) as f64;
                 if sentence_score > 0.4 {
-                    let mut text = current_sentence.join(" ");
-                    text = text.replace(" .", ".");
-                    text = text.replace(" !", "!");
-                    text = text.replace(" ?", "?");
-                    text = text.replace(" ;", ";");
                     sentences.push(SentenceScore {
-                        text,
+                        position,
+                        text: join_words(&current_sentence),
                         score: sentence_score,
                     });
                 }
             }
             current_sentence.clear();
             score = 0.0;
+            position += 1;
         }
     }
 
-    // Sort by score descending
-    sentences.sort_by(|a, b| b.score.total_cmp(&a.score));
-
-    // Take top sentences (up to 3)
-    let max = sentences.len().min(3);
-    if max == 0 {
+    if sentences.is_empty() {
         return "<no summary>".to_string();
     }
 
-    sentences[..max]
+    // Keep the 3 best sentences...
+    sentences.sort_by(|a, b| b.score.total_cmp(&a.score));
+    sentences.truncate(3);
+    // ...but show them in the order they appeared in the document.
+    sentences.sort_by_key(|s| s.position);
+
+    sentences
         .iter()
         .map(|s| s.text.as_str())
-        .collect::<Vec<_>>()
+        .collect::<Vec<&str>>()
         .join(" ")
+}
+
+/// Join tokens back into a sentence, attaching punctuation to the
+/// previous word: `["Prices", "rose", "."]` → `"Prices rose."`.
+fn join_words(words: &[String]) -> String {
+    let mut text = String::new();
+    for w in words {
+        let is_punctuation = matches!(w.as_str(), "." | "!" | "?" | ";" | ",");
+        if !text.is_empty() && !is_punctuation {
+            text.push(' ');
+        }
+        text.push_str(w);
+    }
+    text
 }
 
 // ---------------------------------------------------------------------------
@@ -368,7 +433,7 @@ mod tests {
     use super::*;
 
     fn to_words(s: &str) -> Vec<String> {
-        s.split_whitespace().map(String::from).collect()
+        words_from_text(s)
     }
 
     #[test]
@@ -437,6 +502,33 @@ mod tests {
         let cats = default_categories();
         let summary = summarize(&words, &scores, &cats);
         assert_eq!(summary, "<no summary>");
+    }
+
+    #[test]
+    fn test_summary_keeps_document_order() {
+        let text = "Debt and taxes hurt the economy and the budget. \
+                    The weather is nice today and the sun is out. \
+                    Interest rate changes affect the stock market.";
+        let words = to_words(text);
+        let cats = default_categories();
+        let scores = categorize(&words, &cats);
+        let summary = summarize(&words, &scores, &cats);
+        let first = summary.find("Debt").expect("first sentence in summary");
+        let last = summary.find("Interest").expect("last sentence in summary");
+        assert!(
+            first < last,
+            "summary should keep document order: {summary}"
+        );
+        assert!(!summary.contains("weather"));
+    }
+
+    #[test]
+    fn test_words_from_text() {
+        assert_eq!(
+            words_from_text("Hi there. Bye!"),
+            vec!["Hi", "there", ".", "Bye", "!"]
+        );
+        assert!(words_from_text("  ").is_empty());
     }
 
     #[test]

@@ -14,10 +14,14 @@ fn main() {
 
     println!("Training XOR (2 inputs, 12 hidden, 1 output)...");
 
-    for epoch in 0..50000 {
-        let error = nn.train();
-        if (epoch + 1) % 10000 == 0 {
-            println!("  Epoch {:>5}: error = {:.4}", epoch + 1, error);
+    // Each `train()` call uses one example; 4 calls = 1 epoch over the data.
+    for epoch in 1..=10000 {
+        let mut epoch_error = 0.0;
+        for _ in 0..4 {
+            epoch_error += nn.train();
+        }
+        if epoch % 2000 == 0 {
+            println!("  Epoch {epoch:>5}: total error = {epoch_error:.4}");
         }
     }
 
@@ -44,7 +48,7 @@ fn main() {
     nn.add_training_example(&[1.0, 1.0], &[1.0]);
 
     println!("Training AND gate...");
-    for _ in 0..30000 {
+    for _ in 0..(4 * 5000) {
         nn.train();
     }
 
@@ -66,7 +70,7 @@ fn main() {
     println!("\n=== JSON Serialization ===\n");
     let json = nn.to_json().unwrap();
     println!("Serialized network ({} bytes)", json.len());
-    let mut nn2 = NeuralNetwork::from_json(&json).unwrap();
+    let nn2 = NeuralNetwork::from_json(&json).unwrap();
     let out = nn2.recall(&[1.0, 1.0])[0];
     println!("Loaded network: 1 AND 1 = {:.3} (should be ~1.0)", out);
 

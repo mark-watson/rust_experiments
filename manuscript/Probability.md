@@ -4,9 +4,11 @@ Before the deep learning revolution, the dominant paradigm in machine learning w
 
 **Bayesian inference** is the mathematical foundation of rational belief revision. It tells you how to update your confidence in a hypothesis when you observe new evidence — not approximately, not heuristically, but exactly, given your prior beliefs and a model of how evidence relates to hypotheses. The formula, known as Bayes' theorem, is elegant:
 
-$$P(H | E) = \frac{P(E | H) \cdot P(H)}{P(E)}$$
+```$
+P(H | E) = \frac{P(E | H) \cdot P(H)}{P(E)}
+```
 
-This equation says: your updated belief in hypothesis $H$ after seeing evidence $E$ equals the likelihood of seeing that evidence if $H$ were true, multiplied by your prior belief in $H$, divided by the total probability of seeing that evidence across all hypotheses. Apply this repeatedly as evidence accumulates, and you get a mathematically principled learning rule.
+This equation says: your updated belief in hypothesis `H`$ after seeing evidence `E`$ equals the likelihood of seeing that evidence if `H`$ were true, multiplied by your prior belief in `H`$, divided by the total probability of seeing that evidence across all hypotheses. Apply this repeatedly as evidence accumulates, and you get a mathematically principled learning rule.
 
 The applications span every domain where decisions must be made under uncertainty:
 
@@ -19,8 +21,8 @@ The applications span every domain where decisions must be made under uncertaint
 This chapter explores a probability and statistics toolkit ported from the Common Lisp `probability` codebase. It contains three complementary modules:
 
 1. **`bayes`**: Bayesian inference models with sequential update capabilities.
-2. **`correlation`**: Pearson $r$ and Spearman $\rho$ correlation calculations.
-3. **`frequentist`**: Hypothesis testing (z-tests) and confidence intervals.
+2. **`correlation`**: Pearson `r`$ and Spearman `\rho`$ correlation calculations.
+3. **`frequentist`**: Hypothesis testing (z-tests and chi-squared tests) and confidence intervals.
 
 The source code for this chapter is in the **Probability** crate.
 
@@ -39,54 +41,90 @@ edition = "2021"
 
 ## Bayesian Inference with Updatable Priors
 
-Our `BayesModel` maintains a map of hypothesis labels to their current probabilities. The probabilities must always sum to 1.0 — they represent a complete probability distribution over mutually exclusive hypotheses.
+Our `BayesModel` maintains a list of hypothesis labels with their current probabilities. The probabilities always sum to 1.0 — they represent a complete probability distribution over mutually exclusive hypotheses. We use a `Vec<(String, f64)>` rather than a `HashMap` so that hypotheses keep the order the caller gave them, which makes printed output predictable.
 
 ```rust
-use std::collections::HashMap;
 use std::fmt;
 
-#[derive(Debug, Clone)]
-pub struct BayesModel {
-    pub priors: HashMap<String, f64>,
-}
-
+/// Errors from Bayesian model operations.
 #[derive(Debug)]
 pub enum BayesError {
-    SumNotOne(f64),
+    /// No usable priors (empty input, or all zero) — cannot normalise.
+    ZeroPriors,
+    /// A prior is negative, NaN, or infinite.
+    InvalidPrior(String),
+    /// The marginal likelihood P(E) is zero — evidence is impossible.
+    ZeroMarginal,
+    /// Hypothesis not found in the model.
     HypothesisNotFound(String),
 }
-
-impl std::error::Error for BayesError {}
 
 impl fmt::Display for BayesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BayesError::SumNotOne(sum) =>
-                write!(f, "Hypothesis probabilities must sum to 1.0 (got {sum})"),
-            BayesError::HypothesisNotFound(h) =>
-                write!(f, "Hypothesis not found: {h}"),
+            BayesError::ZeroPriors => {
+                write!(f, "No usable priors (empty or all zero) — cannot normalise")
+            }
+            BayesError::InvalidPrior(h) => {
+                write!(
+                    f,
+                    "Invalid prior for '{h}': must be finite and non-negative"
+                )
+            }
+            BayesError::ZeroMarginal => {
+                write!(
+                    f,
+                    "Marginal likelihood is zero — evidence is impossible under all hypotheses"
+                )
+            }
+            BayesError::HypothesisNotFound(h) => {
+                write!(f, "Hypothesis '{h}' not found in model")
+            }
         }
     }
 }
+
+impl std::error::Error for BayesError {}
+
+#[derive(Debug, Clone)]
+pub struct BayesModel {
+    /// Ordered list of (hypothesis_name, probability).
+    entries: Vec<(String, f64)>,
+}
 ```
 
-The custom `BayesError` enum illustrates Rust's approach to typed errors. A function that returns `Result<T, BayesError>` forces callers to acknowledge both the mathematical error (probabilities don't sum to 1) and the structural error (hypothesis not found). Unlike exception-based languages, the error cannot be silently swallowed — it must appear in the return type.
+The custom `BayesError` enum illustrates Rust's approach to typed errors. A function that returns `Result<T, BayesError>` forces callers to acknowledge every way the operation can fail: invalid priors, priors that cannot be normalized, evidence that is impossible under every hypothesis, or asking about a hypothesis the model doesn't have. Unlike exception-based languages, the error cannot be silently swallowed — it must appear in the return type. Implementing `std::error::Error` (which requires `Debug` and `Display`) lets a `BayesError` work with `?` in any function that returns `Box<dyn Error>`.
 
-Construction validates that the probabilities form a valid distribution. We allow a small floating-point tolerance of $10^{-5}$ rather than requiring exact equality, because floating-point arithmetic never produces exact sums over multiple additions:
+Construction validates each prior and then *normalizes* them, dividing each by their total so they sum to exactly 1. This means callers can pass relative weights such as `[("a", 2.0), ("b", 3.0)]` and get probabilities 0.4 and 0.6, and they never have to worry about floating-point sums like 0.1 + 0.2 + 0.7 being off in the last digit:
 
 ```rust
 impl BayesModel {
+    /// Create a Bayes model from a list of (hypothesis, prior) pairs.
+    ///
+    /// Priors are automatically normalised so they sum to 1.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BayesError::InvalidPrior`] for negative, NaN, or infinite
+    /// priors, and [`BayesError::ZeroPriors`] when there is nothing to
+    /// normalise (empty input or all-zero priors).
     pub fn new(priors: Vec<(&str, f64)>) -> Result<Self, BayesError> {
-        let mut map = HashMap::new();
-        let mut sum = 0.0;
-        for (h, p) in priors {
-            map.insert(h.to_string(), p);
-            sum += p;
+        for (name, p) in &priors {
+            if !p.is_finite() || *p < 0.0 {
+                return Err(BayesError::InvalidPrior(name.to_string()));
+            }
         }
-        if (sum - 1.0).abs() > 1e-5 {
-            return Err(BayesError::SumNotOne(sum));
+        let total: f64 = priors.iter().map(|(_, p)| p).sum();
+        // Priors above are validated finite and non-negative, so the total
+        // can only be zero (empty or all-zero input), never NaN.
+        if total <= 0.0 {
+            return Err(BayesError::ZeroPriors);
         }
-        Ok(Self { priors: map })
+        let entries = priors
+            .into_iter()
+            .map(|(name, p)| (name.to_string(), p / total))
+            .collect();
+        Ok(Self { entries })
     }
 }
 ```
@@ -98,73 +136,99 @@ The `update` method is where Bayes' theorem comes to life. It takes an evidence 
 
 ```rust
 impl BayesModel {
-    pub fn update<L>(&mut self, evidence: &str, likelihood_fn: L) -> Result<(), BayesError>
+    /// Apply Bayes' Theorem to update the model with new evidence.
+    ///
+    /// `likelihood_fn` takes `(hypothesis_name, evidence)` and returns
+    /// P(evidence | hypothesis).
+    ///
+    /// # Rust Concept: Closures as Arguments
+    ///
+    /// The likelihood function is passed as a closure, allowing the caller
+    /// to capture any external state needed to compute likelihoods.
+    pub fn update<F>(&mut self, evidence: &str, likelihood_fn: F) -> Result<(), BayesError>
     where
-        L: Fn(&str, &str) -> f64,
+        F: Fn(&str, &str) -> f64,
     {
-        let mut posteriors = HashMap::new();
-        let mut total_probability_of_evidence = 0.0;
+        // Compute unnormalised posteriors.
+        let unnormalised: Vec<(String, f64)> = self
+            .entries
+            .iter()
+            .map(|(hyp, prior)| {
+                let likelihood = likelihood_fn(hyp, evidence);
+                (hyp.clone(), likelihood * prior)
+            })
+            .collect();
 
-        // Compute P(E | H) * P(H) for each hypothesis
-        for (hyp, &prior) in &self.priors {
-            let likelihood = likelihood_fn(hyp, evidence);
-            let unnormalized = likelihood * prior;
-            posteriors.insert(hyp.clone(), unnormalized);
-            total_probability_of_evidence += unnormalized;
+        let marginal: f64 = unnormalised.iter().map(|(_, p)| p).sum();
+        // Reject NaN explicitly: a NaN marginal would otherwise normalise
+        // every posterior to NaN instead of reporting impossible evidence.
+        if marginal.is_nan() || marginal <= 0.0 {
+            return Err(BayesError::ZeroMarginal);
         }
 
-        // The denominator P(E) is the sum of all unnormalized posteriors
-        if total_probability_of_evidence < 1e-15 {
-            return Ok(()); // Evidence was impossible — don't update
-        }
+        // Normalise.
+        self.entries = unnormalised
+            .into_iter()
+            .map(|(hyp, p)| (hyp, p / marginal))
+            .collect();
 
-        // Normalize: P(H | E) = P(E | H) * P(H) / P(E)
-        for val in posteriors.values_mut() {
-            *val /= total_probability_of_evidence;
-        }
-
-        self.priors = posteriors;
         Ok(())
     }
 
+    /// Return the posterior probability for a specific hypothesis.
     pub fn posterior(&self, hypothesis: &str) -> Result<f64, BayesError> {
-        self.priors
-            .get(hypothesis)
-            .copied()
+        self.entries
+            .iter()
+            .find(|(h, _)| h == hypothesis)
+            .map(|(_, p)| *p)
             .ok_or_else(|| BayesError::HypothesisNotFound(hypothesis.to_string()))
+    }
+
+    /// Return the hypothesis with the highest probability (MAP estimate).
+    pub fn maximum_a_posteriori(&self) -> Option<(&str, f64)> {
+        self.entries
+            .iter()
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(h, p)| (h.as_str(), *p))
     }
 }
 ```
 
-The `likelihood_fn: L` parameter is a generic closure `Fn(&str, &str) -> f64` that the caller provides. It takes a hypothesis name and an evidence label, and returns the probability of observing that evidence given that hypothesis is true. This design is flexible: the same `BayesModel` struct works for medical screening, coin fairness testing, text classification, or any other Bayesian inference problem — the domain knowledge lives in the closure.
+The `likelihood_fn: F` parameter is a generic closure `Fn(&str, &str) -> f64` that the caller provides. It takes a hypothesis name and an evidence label, and returns the probability of observing that evidence given that hypothesis is true. This design is flexible: the same `BayesModel` struct works for medical screening, coin fairness testing, text classification, or any other Bayesian inference problem — the domain knowledge lives in the closure.
 
-The normalization step divides each unnormalized posterior by `total_probability_of_evidence`, the **marginal likelihood** $P(E)$ in Bayes' formula. After normalization, the posteriors sum to 1.0 again and become the new priors for the next update. This is the mechanism that makes sequential Bayesian inference work: each `update` call is idempotent in structure, and calling it many times accumulates evidence into progressively more confident beliefs.
+If the evidence has probability zero under every hypothesis, the marginal is zero and dividing by it would produce NaN (not-a-number) for every posterior. `update` reports that case as `BayesError::ZeroMarginal` and leaves the model unchanged, so a bad likelihood function cannot silently corrupt the model. The explicit `is_nan()` check matters because every comparison with NaN is `false`, so `marginal <= 0.0` alone would let a NaN through.
+
+The normalization step divides each unnormalized posterior by `marginal`, the **marginal likelihood** `P(E)`$ in Bayes' formula. After normalization, the posteriors sum to 1.0 again and become the new priors for the next update. This is the mechanism that makes sequential Bayesian inference work: each `update` call is idempotent in structure, and calling it many times accumulates evidence into progressively more confident beliefs.
 
 
 ## Correlation and Frequentist Modules
 
 The library also implements standard statistical tools that appear throughout data science and AI evaluation:
 
-- **Pearson $r$**: Measures the linear correlation between two continuous variables. A score of +1 means perfect positive linear relationship; -1 means perfect negative; 0 means no linear relationship. Used to assess feature relevance and evaluate prediction quality.
-- **Spearman $\rho$**: Measures monotonic correlation by converting raw values to ranks. More robust to outliers than Pearson because extreme values are compressed into their rank positions. The Spearman calculation re-uses the Pearson formula applied to ranks.
+- **Pearson `r`$**: Measures the linear correlation between two continuous variables. A score of +1 means perfect positive linear relationship; -1 means perfect negative; 0 means no linear relationship. Used to assess feature relevance and evaluate prediction quality.
+- **Spearman `\rho`$**: Measures monotonic correlation by converting raw values to ranks. More robust to outliers than Pearson because extreme values are compressed into their rank positions. The Spearman calculation re-uses the Pearson formula applied to ranks.
 - **One-proportion z-test**: Tests whether an observed proportion differs significantly from a hypothesized baseline. Used in A/B testing, quality control, and any scenario where you want to know if a change made a statistically reliable difference.
 
-The implementation details are in `src/correlation.rs` and `src/frequentist.rs`. Hypothesis tests return tuples of (z-score, p-value), keeping the raw statistical evidence available to callers who want to apply their own significance thresholds.
+- **Pearson's chi-squared test**: Tests whether observed counts across categories (for example, the six faces of a die) match an expected distribution.
+
+The implementation details are in `src/correlation.rs` and `src/frequentist.rs`. Hypothesis tests return small result structs (`ZTestResult`, `ChiSquaredResult`) that carry the test statistic and the p-value, keeping the raw statistical evidence available to callers who want to apply their own significance thresholds. The correlation functions return `Result`, with a `CorrelationError` for inputs of different lengths or fewer than two values.
 
 
 ## Running the Demonstration Tests
 
-Because this is a mathematical library, the most compelling demonstrations are in the test suite rather than a standalone example. Run them with output captured:
+Because this is a mathematical library, the most compelling demonstrations are in the integration test file `tests/demo_tests.rs` rather than a standalone example. Run them with `--nocapture` so their printed output is shown, and with a single test thread so the output of different tests isn't interleaved:
 
 ```bash
-cargo test -p probability -- --nocapture
+cargo test -p probability --test demo_tests -- --nocapture --test-threads=1
 ```
+
+The output below is excerpted from that run.
 
 ### 1. The Medical Screening Paradox
 
 This scenario illustrates what statisticians call the **base rate fallacy** — a counterintuitive consequence of Bayes' theorem that surprises even medical professionals.
 
-Setup: a rare disease affects 0.1% of the population ($P(\text{disease}) = 0.001$). A screening test has 99% sensitivity (true positive rate) and 5% false positive rate (the rate at which healthy people test positive).
+Setup: a rare disease affects 0.1% of the population (`P(\text{disease}) = 0.001`$). A screening test has 99% sensitivity (true positive rate) and 5% false positive rate (the rate at which healthy people test positive).
 
 A patient tests positive. What is the probability they actually have the disease? The intuitive answer — "99% accurate test, must be 99% likely to have the disease" — is completely wrong:
 
@@ -173,25 +237,34 @@ A patient tests positive. What is the probability they actually have the disease
   BAYESIAN ANALYSIS: Medical Screening Test
 ======================================================================
 
-Prior probabilities:
-  healthy: 0.9990
-  disease: 0.0010
+Scenario:
+  A rare disease affects 0.1% of the population.
+  A screening test has:
+    • Sensitivity (true-positive rate):  99%
+    • False-positive rate:                5%
 
+Question: if a patient tests POSITIVE, what is the probability
+that they actually have the disease?
+
+Prior probabilities:
+  P(disease) = 0.001000  (0.10%)
+  P(healthy) = 0.999000  (99.90%)
 After a POSITIVE test result:
-  healthy: 0.9806
-  disease: 0.0194
+  P(disease) = 0.019435  (1.94%)
+  P(healthy) = 0.980565  (98.06%)
 MAP hypothesis: healthy (98.06%)
 
 Key insight: despite 99% sensitivity, a positive test
 only yields about 1.9% probability of disease because the
-disease is so rare (0.1% prevalence).
+disease is so rare (0.1% prevalence). This is exactly
+the kind of counter-intuitive result Bayes' Theorem reveals.
 ```
 
 The 5% false positive rate applied to the 99.9% healthy population generates far more false positives than the 99% true positive rate generates true positives. After a positive test, the patient is still far more likely to be healthy than sick. This result — that test accuracy alone is insufficient without knowing the prevalence — is critical in medical AI. Screening tools deployed to general populations need to handle this base-rate effect carefully to avoid causing more harm than good through unnecessary follow-up procedures.
 
 ### 2. Sequential Bayesian Coin Tossing
 
-A coin is either fair ($P(H) = 0.5$) or biased ($P(H) = 0.8$). We start with equal prior beliefs (50/50) and observe ten flips: H, H, T, H, H, H, H, T, H, H.
+A coin is either fair (`P(H) = 0.5`$) or biased (`P(H) = 0.8`$). We start with equal prior beliefs (50/50) and observe ten flips: H, H, T, H, H, H, H, T, H, H.
 
 The sequential update shows belief evolving flip by flip:
 
@@ -200,42 +273,56 @@ The sequential update shows belief evolving flip by flip:
   SEQUENTIAL BAYESIAN UPDATES: Coin Fairness
 ======================================================================
 
-Starting priors:
-  biased: 0.5000
-  fair: 0.5000
+Scenario: we have a coin that is either fair (P(H)=0.5)
+or biased (P(H)=0.8). We start with equal prior belief.
 
+Starting priors:
+  P(fair) = 0.500000  (50.00%)
+  P(biased) = 0.500000  (50.00%)
 After flip 1 (H): P(fair) = 0.3846, P(biased) = 0.6154
 After flip 2 (H): P(fair) = 0.2809, P(biased) = 0.7191
-After flip 3 (T): P(fair) = 0.4938, P(biased) = 0.5062
-After flip 4 (H): P(fair) = 0.3831, P(biased) = 0.6169
-...
-After flip 10 (H): P(fair) = 0.1242, P(biased) = 0.8758
+After flip 3 (T): P(fair) = 0.4941, P(biased) = 0.5059
+After flip 4 (H): P(fair) = 0.3790, P(biased) = 0.6210
+After flip 5 (H): P(fair) = 0.2761, P(biased) = 0.7239
+After flip 6 (H): P(fair) = 0.1925, P(biased) = 0.8075
+After flip 7 (H): P(fair) = 0.1297, P(biased) = 0.8703
+After flip 8 (T): P(fair) = 0.2714, P(biased) = 0.7286
+After flip 9 (H): P(fair) = 0.1889, P(biased) = 0.8111
+After flip 10 (H): P(fair) = 0.1270, P(biased) = 0.8730
 
 After 10 flips (8 heads, 2 tails):
-P(biased) = 0.8758 (87.6%)
+P(biased) = 0.8730 (87.3%)
+
+The evidence shifts our belief toward the biased hypothesis
+because we saw 8/10 heads — closer to the biased coin's 80% rate.
 ```
 
-Each head increases our belief that the coin is biased. Each tail pulls it back toward fair. After 10 flips (8 heads, 2 tails), we are 87.6% confident the coin is biased. If it were truly fair, seeing 8+ heads out of 10 would happen less than 5.5% of the time — so our suspicion is well-grounded. The sequential nature of Bayesian updates is what makes it suitable for real-time applications: you update as data arrives, without needing to re-analyze the entire history.
+Each head increases our belief that the coin is biased. Each tail pulls it back toward fair. After 10 flips (8 heads, 2 tails), we are 87.3% confident the coin is biased. If it were truly fair, seeing 8+ heads out of 10 would happen less than 5.5% of the time — so our suspicion is well-grounded. The sequential nature of Bayesian updates is what makes it suitable for real-time applications: you update as data arrives, without needing to re-analyze the entire history.
 
-### 3. Frequentist z-test
+### 3. Frequentist Chi-Squared Test
 
-A marketing team runs a new website design. Historically, 10% of visitors sign up. Under the new design, 130 out of 1000 visitors signed up (13%). Is this improvement real or just noise?
+Is a die fair? We roll it 100 times and compare the observed count for each face with the count a fair die would produce on average (100 / 6 ≈ 16.7). Pearson's chi-squared statistic adds up the squared differences between observed and expected counts, each divided by the expected count. The p-value tells us how often a fair die would produce a statistic at least this large purely by chance:
 
 ```text
 ======================================================================
-  FREQUENTIST ANALYSIS: One-Proportion z-Test
+  CHI-SQUARED TEST: Is This Die Fair?
 ======================================================================
 
-Null Hypothesis (H0):       p = 0.1000
-Observed Proportion (p̂):    0.1300  (130 successes / 1000 trials)
-Calculated z-score:         3.1623
-Calculated p-value:         0.0016
-95% Confidence Interval:    [0.1092, 0.1508]
+Test 1: 100 rolls, fairly even distribution
+  Face:     1     2     3     4     5     6
+  Observed:    18    16    15    17    19    15
+  Expected:  16.7  16.7  16.7  16.7  16.7  16.7
+  χ² = 0.8000, df = 5, p-value = 9.748543e-1
+  → FAIL TO REJECT H₀ — die appears fair
 
-Conclusion: Reject H0. The difference is statistically significant.
+Test 2: 100 rolls, suspicious number of 6s
+  Face:     1     2     3     4     5     6
+  Observed:    10     8    12     9    11    50
+  χ² = 80.6000, df = 5, p-value = 4.707346e-14
+  → REJECT H₀ — die appears loaded!
 ```
 
-A z-score of 3.16 corresponds to a p-value of 0.0016, meaning there is only a 0.16% chance of seeing a 3% improvement or larger by random chance if the new design had no real effect. This is strong evidence that the new design genuinely improves conversion. The 95% confidence interval [10.9%, 15.1%] tells us where the true improvement likely lies.
+In the first test the counts differ only slightly from 16.7, giving a small χ² of 0.8 and a p-value of about 0.97: a fair die would produce results at least this uneven 97% of the time, so we have no reason to suspect it. In the second test, 50 sixes out of 100 rolls produce χ² = 80.6 and a p-value around 5 × 10⁻¹⁴: essentially impossible for a fair die, so we reject the null hypothesis that the die is fair. Remember the caveat stated in `frequentist.rs`: a small p-value says the data would be very unlikely *if* the die were fair; it is not the probability that the die is fair.
 
 
 ## Wrap-up

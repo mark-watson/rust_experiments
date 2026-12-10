@@ -173,7 +173,7 @@ fn main() {
       setTimeout(() => display.classList.remove('bump'), 150);
     }
 
-    async fn_init() {
+    async function fn_init() {
       try {
         const result = await window.webkit_rust.invoke('get-count', {});
         updateDisplay(result.count);
@@ -193,7 +193,7 @@ fn main() {
     }
 
     async function decrement() {
-      const result = await window.webkit_rust.invoke.apply(null, ['decrement', {}]);
+      const result = await window.webkit_rust.invoke('decrement', {});
       updateDisplay(result.count);
     }
 

@@ -1,4 +1,25 @@
-use sparqlclient::{dbpedia_query, wikidata_query};
+use sparqlclient::{dbpedia_query, wikidata_query, SparqlError, SparqlRow};
+
+/// Print query results, or the error if the query failed.
+///
+/// Each row is a `HashMap`, whose iteration order is random, so we sort the
+/// variable names to get the same output every run.
+fn print_results(results: Result<Vec<SparqlRow>, SparqlError>) {
+    match results {
+        Ok(rows) => {
+            println!("Found {} results:", rows.len());
+            for (i, row) in rows.iter().enumerate() {
+                println!("  [{i}]");
+                let mut vars: Vec<&String> = row.keys().collect();
+                vars.sort();
+                for var in vars {
+                    println!("    {var}: {}", row[var]);
+                }
+            }
+        }
+        Err(e) => println!("Query error: {e}"),
+    }
+}
 
 fn main() {
     // === DBpedia Query ===
@@ -6,23 +27,13 @@ fn main() {
 
     let query = "SELECT ?s ?p WHERE { ?s ?p \"Berlin\"@en } LIMIT 5";
     println!("Query: {query}\n");
-
-    match dbpedia_query(query) {
-        Ok(results) => {
-            println!("Found {} results:", results.len());
-            for (i, row) in results.iter().enumerate() {
-                println!("  [{i}]");
-                for (var, val) in row {
-                    println!("    {var}: {val}");
-                }
-            }
-        }
-        Err(e) => println!("DBpedia error: {e}"),
-    }
+    print_results(dbpedia_query(query));
 
     // === Wikidata Query ===
     println!("\n=== Wikidata Query ===\n");
 
+    // Humans (Q5) with citizenship Germany (Q183) and occupation
+    // computer scientist (Q82594).
     let query = r#"SELECT ?item ?itemLabel WHERE {
   ?item wdt:P31 wd:Q5;
         wdt:P27 wd:Q183;
@@ -30,19 +41,7 @@ fn main() {
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 } LIMIT 5"#;
     println!("Query: (German computer scientists, limit 5)\n");
-
-    match wikidata_query(query) {
-        Ok(results) => {
-            println!("Found {} results:", results.len());
-            for (i, row) in results.iter().enumerate() {
-                println!("  [{i}]");
-                for (var, val) in row {
-                    println!("    {var}: {val}");
-                }
-            }
-        }
-        Err(e) => println!("Wikidata error: {e}"),
-    }
+    print_results(wikidata_query(query));
 
     println!("\nAll examples completed successfully!");
 }

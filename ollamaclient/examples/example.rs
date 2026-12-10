@@ -1,10 +1,9 @@
 use ollamaclient::OllamaClient;
-use std::env;
 
 fn main() {
-    let model = env::var("OLLAMA_MODEL").unwrap_or_else(|_| "qwen3.5:2b".into());
-    let client = OllamaClient::with_model(&model);
-    println!("Using model: {model}\n");
+    // Reads OLLAMA_HOST and OLLAMA_MODEL from the environment, with defaults.
+    let client = OllamaClient::new();
+    println!("Using model: {}\n", client.model);
 
     println!("=== With system prompt ===");
     match client.completions_with_system(
