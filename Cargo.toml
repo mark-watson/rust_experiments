@@ -18,5 +18,6 @@ members = [
     "symbolic-math",
     "webkit-rust",
     "graphsearch",
+    "python_rust_interop",
 ]
 resolver = "2"
