@@ -1,0 +1,18 @@
+[package]
+name = "rete"
+version = "0.1.0"
+edition = "2021"
+description = "A Rete-algorithm based forward-chaining expert system engine"
+
+[lib]
+name = "rete"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rete"
+path = "src/main.rs"
+
+[dependencies]
+
+[workspace]
+

@@ -1,0 +1,136 @@
+# example1.rete -- family relationships
+#
+# Demonstrates: schemas with defaults, joins on shared variables,
+# negation (not), test() conditions, salience, modify and retract.
+#
+#   rete example1.rete
+#   rete --trace --wm example1.rete
+
+# ---------------------------------------------------------------- schema
+
+schema person {
+    name:   string
+    gender: symbol
+    age:    int
+    status: symbol = unknown
+}
+
+schema parent-of {
+    parent: string
+    child:  string
+}
+
+schema grandparent-of {
+    grandparent: string
+    grandchild:  string
+}
+
+schema sibling-of {
+    a: string
+    b: string
+}
+
+schema birthday {
+    name: string
+}
+
+# ---------------------------------------------------------------- rules
+
+# Birthdays are processed first (highest salience): modify updates the age
+# and the birthday fact is consumed.
+rule celebrate-birthday
+    salience 100
+when
+    ?b <- birthday(name: ?n)
+    ?p <- person(name: ?n, age: ?a)
+then
+    modify ?p(age: ?a + 1)
+    retract ?b
+    print("Happy birthday ", ?n, "! Now ", ?p.age, " years old.")
+end
+
+rule classify-adult
+    salience 10
+when
+    ?p <- person(name: ?n, age: >= 18, status: unknown)
+then
+    modify ?p(status: adult)
+end
+
+rule classify-minor
+    salience 10
+when
+    ?p <- person(name: ?n, age: < 18, status: unknown)
+then
+    modify ?p(status: minor)
+end
+
+rule grandparent
+when
+    parent-of(parent: ?g, child: ?p)
+    parent-of(parent: ?p, child: ?c)
+    not grandparent-of(grandparent: ?g, grandchild: ?c)
+then
+    assert grandparent-of(grandparent: ?g, grandchild: ?c)
+    print(?g, " is a grandparent of ", ?c)
+end
+
+rule siblings
+when
+    parent-of(parent: ?p, child: ?x)
+    parent-of(parent: ?p, child: ?y & != ?x)
+    test(?x < ?y)                       # report each pair only once
+    not sibling-of(a: ?x, b: ?y)
+then
+    assert sibling-of(a: ?x, b: ?y)
+    print(?x, " and ", ?y, " are siblings")
+end
+
+rule mother
+when
+    parent-of(parent: ?m, child: ?c)
+    person(name: ?m, gender: female)
+then
+    print(?m, " is the mother of ", ?c)
+end
+
+rule older-sibling-gap
+when
+    sibling-of(a: ?x, b: ?y)
+    person(name: ?x, age: ?ax)
+    person(name: ?y, age: ?ay)
+    test(abs(?ax - ?ay) >= 5)
+then
+    print("Big age gap between ", ?x, " and ", ?y, ": ", abs(?ax - ?ay), " years")
+end
+
+rule no-children
+    salience -10
+when
+    person(name: ?n, status: adult)
+    not parent-of(parent: ?n)
+then
+    print(?n, " is an adult with no children")
+end
+
+# ---------------------------------------------------------------- facts
+
+facts {
+    person(name: "Alice", gender: female, age: 72)
+    person(name: "Bob",   gender: male,   age: 74)
+    person(name: "Carol", gender: female, age: 45)
+    person(name: "Dave",  gender: male,   age: 40)
+    person(name: "Erin",  gender: female, age: 17)
+    person(name: "Frank", gender: male,   age: 12)
+    person(name: "Gina",  gender: female, age: 19)
+
+    parent-of(parent: "Alice", child: "Carol")
+    parent-of(parent: "Alice", child: "Dave")
+    parent-of(parent: "Bob",   child: "Carol")
+    parent-of(parent: "Bob",   child: "Dave")
+    parent-of(parent: "Carol", child: "Erin")
+    parent-of(parent: "Carol", child: "Frank")
+    parent-of(parent: "Dave",  child: "Gina")
+
+    birthday(name: "Erin")
+}

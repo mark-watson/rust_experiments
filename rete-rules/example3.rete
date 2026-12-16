@@ -1,0 +1,39 @@
+# example3.rete -- Fibonacci numbers by forward chaining
+#
+# Demonstrates: rules with no conditions-only control facts, chaining by
+# assertion, halt, and a goal fact that bounds the computation.
+
+schema fib {
+    n:     int
+    value: int
+}
+
+schema goal {
+    n: int
+}
+
+rule next-fib
+when
+    goal(n: ?max)
+    fib(n: ?n1, value: ?v1)
+    fib(n: ?n2, value: ?v2)
+    test(?n2 == ?n1 + 1 && ?n2 < ?max)
+    not fib(n: ?n3 & > ?n2)          # only extend from the current frontier
+then
+    assert fib(n: ?n2 + 1, value: ?v1 + ?v2)
+end
+
+rule done
+when
+    goal(n: ?max)
+    fib(n: ?max, value: ?v)
+then
+    print("fib(", ?max, ") = ", ?v)
+    halt
+end
+
+facts {
+    goal(n: 50)
+    fib(n: 0, value: 0)
+    fib(n: 1, value: 1)
+}

@@ -1,0 +1,91 @@
+# example2.rete -- order fulfilment with inventory
+#
+# Demonstrates: numeric constraints, modify-driven state machines,
+# retract, let, float arithmetic and salience ordering.
+
+schema product {
+    sku:   symbol
+    price: float
+    stock: int
+}
+
+schema order {
+    id:     int
+    sku:    symbol
+    qty:    int
+    status: symbol = new
+}
+
+schema invoice {
+    order: int
+    total: float
+}
+
+schema restock-request {
+    sku: symbol
+}
+
+rule reject-unknown-product
+    salience 20
+when
+    ?o <- order(id: ?id, sku: ?s, status: new)
+    not product(sku: ?s)
+then
+    modify ?o(status: rejected)
+    print("Order ", ?id, ": rejected, unknown product ", ?s)
+end
+
+rule fill-order
+    salience 10
+when
+    ?o <- order(id: ?id, sku: ?s, qty: ?q, status: new)
+    ?p <- product(sku: ?s, stock: ?st, price: ?price)
+    test(?st >= ?q)
+then
+    let ?total = ?price * ?q
+    modify ?p(stock: ?st - ?q)
+    modify ?o(status: filled)
+    assert invoice(order: ?id, total: ?total)
+    print("Order ", ?id, ": filled ", ?q, " x ", ?s, " = $", ?total, " (stock left ", ?p.stock, ")")
+end
+
+rule backorder
+    salience 5
+when
+    ?o <- order(id: ?id, sku: ?s, qty: ?q, status: new)
+    product(sku: ?s, stock: ?st)
+    test(?st < ?q)
+then
+    modify ?o(status: backordered)
+    print("Order ", ?id, ": backordered (want ", ?q, ", have ", ?st, ")")
+end
+
+rule request-restock
+when
+    product(sku: ?s, stock: < 3)
+    not restock-request(sku: ?s)
+then
+    assert restock-request(sku: ?s)
+    print("Restock requested for ", ?s)
+end
+
+rule report-revenue
+    salience -100
+when
+    invoice(order: ?id, total: ?t)
+then
+    print("  invoice for order ", ?id, ": $", ?t)
+end
+
+facts {
+    product(sku: widget, price: 2.5,  stock: 10)
+    product(sku: gadget, price: 19.99, stock: 3)
+    product(sku: doohickey, price: 7, stock: 0)
+
+    order(id: 1, sku: widget, qty: 4)
+    order(id: 2, sku: gadget, qty: 2)
+    order(id: 3, sku: widget, qty: 5)
+    order(id: 4, sku: gizmo,  qty: 1)
+    order(id: 5, sku: gadget, qty: 5)
+    order(id: 6, sku: doohickey, qty: 1)
+}
