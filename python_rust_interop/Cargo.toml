@@ -1,0 +1,16 @@
+[package]
+name = "python_rust_interop"
+version = "0.1.0"
+edition = "2021"
+
+# The library is built two ways:
+#   cdylib -> libpilib.{dylib,so} / pilib.dll, loaded from Python with ctypes
+#   rlib   -> a normal Rust library, used by the `pi` binary and unit tests
+[lib]
+name = "pilib"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "pi"
+path = "src/bin/pi.rs"

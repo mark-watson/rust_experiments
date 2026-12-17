@@ -13,4 +13,5 @@ Sparqlclient.md
 Ollama.md
 KnowledgeBaseNavigator.md
 WebkitRust.md
+python_rust_interop.md
 Wrap_Up_foBook.md
