@@ -6,7 +6,7 @@ check:
 	cargo fmt -p neural -- --check
 
 run:
-	cargo run -p neural --example example
+	cargo run -p neural --example neural-example
 
 test:
 	cargo test -p neural

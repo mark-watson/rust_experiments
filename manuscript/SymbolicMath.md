@@ -2,7 +2,7 @@
 
 In 1961, James Slagle wrote SAINT — a computer program that solved integral calculus problems at the level of a first-year college student, using heuristic search and symbolic transformation rules. SAINT was one of the earliest demonstrations that computers could reason about mathematics, not merely compute it. The programs that followed — MACSYMA in 1968, Maple in 1980, Mathematica in 1988, Maxima today — grew into sophisticated computer algebra systems (CAS) capable of solving differential equations, factoring polynomials, computing limits, and manipulating expressions that no human could manage by hand.
 
-Symbolic mathematics is **Symbolic AI** in its purest form: the computer manipulates formal expressions according to algebraic rules, producing exact answers. Compare this to numerical methods like gradient descent or Monte Carlo simulation, which produce approximations. When you differentiate `3x^2 + 5x - 1`$, the symbolic answer is `6x + 5`$ — exact, with no rounding error. A numerical method would estimate this derivative at specific points, accumulating floating-point error with every evaluation.
+Symbolic mathematics is **Symbolic AI** in its purest form: the computer manipulates formal expressions according to algebraic rules. Compare this to numerical methods like gradient descent or Monte Carlo simulation, which approximate a function at points. When you differentiate `3x^2 + 5x - 1`$, the symbolic answer is `6x + 5`$ — no numerical derivative approximation is involved. This implementation stores coefficients as `f64`, though, so its numeric coefficients and evaluated results still inherit floating-point limitations.
 
 This matters in AI for several reasons:
 
@@ -62,7 +62,7 @@ pub enum ConstantValue {
 }
 ```
 
-The `Domain` enum encodes mathematical type information about variables — whether they range over real numbers, complex numbers, or integers. This matters for correctness: the derivative rules are different in the complex domain, and integrality constraints affect what substitutions are valid. By making domain part of the variable's type, we enable the type system to enforce domain-appropriate operations.
+The `Domain` enum records whether a variable ranges over real numbers, complex numbers, or integers. In this implementation it is metadata only: no polynomial operation consults it, and the type system does not enforce domain-specific rules. The field is still useful as a place to record intent for future extensions.
 
 A monomial (a single algebraic term like `3x^2`$) combines a coefficient, a variable name, and an exponent:
 
@@ -186,7 +186,7 @@ pub fn differentiate_n(poly: &Polynomial, n: u32) -> Polynomial {
 }
 ```
 
-The base case (`n = 0`$) returns the original polynomial. For `n > 0`$, we differentiate once and recurse with `n - 1`$. This will stack-recurse to depth `n`$, which is fine for polynomial degrees (typically single digits). For a polynomial of degree `d`$, the `d+1`$-th derivative is always zero — the recursion naturally terminates.
+The base case (`n = 0`$) returns the original polynomial. For `n > 0`$, we differentiate once and recurse with `n - 1`$, so the call depth is exactly `n`. For a polynomial of degree `d`$, the `d+1`$-th derivative is always zero, but the function does not detect that zero and return early; further derivatives still perform the remaining recursive calls.
 
 
 ## Symbolic Integration
@@ -252,7 +252,7 @@ Execute the integration tests to observe the algebra:
 cargo test -p symbolic-math -- --nocapture
 ```
 
-Output from `demo_polynomial_arithmetic`:
+An excerpt from the output of `demo_polynomial_arithmetic`:
 
 ```text
 ======================================================================
@@ -285,7 +285,7 @@ The `Display` implementation formats polynomials with Unicode superscripts (`x³
 
 ## Wrap-up
 
-The symbolic math crate demonstrates something fundamental about what software engineering is: modeling a domain precisely enough that the program can reason correctly about it. We modeled polynomials as sorted, normalized sequences of terms. We modeled domains as an enum with three cases. We modeled differentiation as a term-level transformation that returns `None` for constants. Every one of these modeling choices has a mathematical justification, and the Rust type system enforces those justifications at compile time.
+The symbolic math crate demonstrates something fundamental about what software engineering is: modeling a domain precisely enough that the program can reason correctly about it. We modeled polynomials as sorted, normalized sequences of terms, domains as an enum with three cases, and differentiation as a term-level transformation that returns `None` for constants. Some invariants, such as non-negative exponents, are enforced by the types. Others, such as canonical term order, depend on the constructors; because the fields are public, callers can bypass them.
 
 The patterns here — `Option<T>` returns for operations that may produce nothing, `filter_map` to process and discard in one pass, operator overloading for readable mathematical notation, recursive functions for recursive mathematical definitions — appear everywhere in Rust code that models structured domains.
 

@@ -6,7 +6,7 @@ check:
 	cargo fmt -p categorize -- --check
 
 run:
-	cargo run -p categorize --example example
+	cargo run -p categorize --example categorize-example
 
 test:
 	cargo test -p categorize

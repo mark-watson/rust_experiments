@@ -41,7 +41,7 @@ edition = "2021"
 
 ## Bayesian Inference with Updatable Priors
 
-Our `BayesModel` maintains a list of hypothesis labels with their current probabilities. The probabilities always sum to 1.0 — they represent a complete probability distribution over mutually exclusive hypotheses. We use a `Vec<(String, f64)>` rather than a `HashMap` so that hypotheses keep the order the caller gave them, which makes printed output predictable.
+Our `BayesModel` maintains a list of hypothesis labels with their current probabilities. The probabilities sum to approximately 1.0 in floating point, subject to rounding, and represent a complete distribution over mutually exclusive hypotheses. We use a `Vec<(String, f64)>` rather than a `HashMap` so that hypotheses keep the order the caller gave them, which makes printed output predictable.
 
 ```rust
 use std::fmt;
@@ -53,6 +53,8 @@ pub enum BayesError {
     ZeroPriors,
     /// A prior is negative, NaN, or infinite.
     InvalidPrior(String),
+    /// A likelihood is negative, NaN, or infinite.
+    InvalidLikelihood(String),
     /// The marginal likelihood P(E) is zero — evidence is impossible.
     ZeroMarginal,
     /// Hypothesis not found in the model.
@@ -69,6 +71,12 @@ impl fmt::Display for BayesError {
                 write!(
                     f,
                     "Invalid prior for '{h}': must be finite and non-negative"
+                )
+            }
+            BayesError::InvalidLikelihood(h) => {
+                write!(
+                    f,
+                    "Invalid likelihood for '{h}': must be finite and non-negative"
                 )
             }
             BayesError::ZeroMarginal => {
@@ -93,15 +101,15 @@ pub struct BayesModel {
 }
 ```
 
-The custom `BayesError` enum illustrates Rust's approach to typed errors. A function that returns `Result<T, BayesError>` forces callers to acknowledge every way the operation can fail: invalid priors, priors that cannot be normalized, evidence that is impossible under every hypothesis, or asking about a hypothesis the model doesn't have. Unlike exception-based languages, the error cannot be silently swallowed — it must appear in the return type. Implementing `std::error::Error` (which requires `Debug` and `Display`) lets a `BayesError` work with `?` in any function that returns `Box<dyn Error>`.
+The custom `BayesError` enum illustrates Rust's approach to typed errors. A function that returns `Result<T, BayesError>` makes every way the operation can fail part of the signature: invalid priors or likelihoods, evidence that is impossible under every hypothesis, or asking about a hypothesis the model doesn't have. The caller still decides how to handle the error, but ignoring a `Result` produces a warning and reaching the success value requires an explicit choice. Implementing `std::error::Error` (which requires `Debug` and `Display`) lets a `BayesError` work with `?` in any function that returns `Box<dyn Error>`.
 
-Construction validates each prior and then *normalizes* them, dividing each by their total so they sum to exactly 1. This means callers can pass relative weights such as `[("a", 2.0), ("b", 3.0)]` and get probabilities 0.4 and 0.6, and they never have to worry about floating-point sums like 0.1 + 0.2 + 0.7 being off in the last digit:
+Construction validates each prior, scales by the largest value to avoid overflow, and then normalizes them so they sum to approximately 1. This means callers can pass relative weights such as `[("a", 2.0), ("b", 3.0)]` and get probabilities 0.4 and 0.6. One might still see a value such as 0.9999999999999999 after adding the results, because binary floating-point arithmetic cannot represent every probability exactly:
 
 ```rust
 impl BayesModel {
     /// Create a Bayes model from a list of (hypothesis, prior) pairs.
     ///
-    /// Priors are automatically normalised so they sum to 1.
+    /// Priors are automatically normalised so they sum to approximately 1.
     ///
     /// # Errors
     ///
@@ -114,15 +122,19 @@ impl BayesModel {
                 return Err(BayesError::InvalidPrior(name.to_string()));
             }
         }
-        let total: f64 = priors.iter().map(|(_, p)| p).sum();
-        // Priors above are validated finite and non-negative, so the total
-        // can only be zero (empty or all-zero input), never NaN.
-        if total <= 0.0 {
+        let max_prior = priors
+            .iter()
+            .map(|(_, p)| *p)
+            .fold(0.0_f64, f64::max);
+        // Priors above are validated finite and non-negative. Scaling by the
+        // largest value avoids overflow when adding values near f64::MAX.
+        if max_prior == 0.0 {
             return Err(BayesError::ZeroPriors);
         }
+        let total_scaled: f64 = priors.iter().map(|(_, p)| p / max_prior).sum();
         let entries = priors
             .into_iter()
-            .map(|(name, p)| (name.to_string(), p / total))
+            .map(|(name, p)| (name.to_string(), (p / max_prior) / total_scaled))
             .collect();
         Ok(Self { entries })
     }
@@ -149,27 +161,36 @@ impl BayesModel {
     where
         F: Fn(&str, &str) -> f64,
     {
-        // Compute unnormalised posteriors.
-        let unnormalised: Vec<(String, f64)> = self
-            .entries
-            .iter()
-            .map(|(hyp, prior)| {
-                let likelihood = likelihood_fn(hyp, evidence);
-                (hyp.clone(), likelihood * prior)
-            })
-            .collect();
+        // Compute unnormalised posteriors, rejecting invalid likelihoods
+        // before they can corrupt the model's probability invariant.
+        let mut unnormalised = Vec::with_capacity(self.entries.len());
+        for (hyp, prior) in &self.entries {
+            let likelihood = likelihood_fn(hyp, evidence);
+            if !likelihood.is_finite() || likelihood < 0.0 {
+                return Err(BayesError::InvalidLikelihood(hyp.clone()));
+            }
+            let weighted = likelihood * prior;
+            if !weighted.is_finite() {
+                return Err(BayesError::InvalidLikelihood(hyp.clone()));
+            }
+            unnormalised.push((hyp.clone(), weighted));
+        }
 
-        let marginal: f64 = unnormalised.iter().map(|(_, p)| p).sum();
-        // Reject NaN explicitly: a NaN marginal would otherwise normalise
-        // every posterior to NaN instead of reporting impossible evidence.
-        if marginal.is_nan() || marginal <= 0.0 {
+        let max = unnormalised
+            .iter()
+            .map(|(_, p)| *p)
+            .fold(0.0_f64, f64::max);
+        if max == 0.0 {
             return Err(BayesError::ZeroMarginal);
         }
+        // Scale before summing so a set of large-but-finite unnormalised
+        // values cannot make the marginal overflow to infinity.
+        let total_scaled: f64 = unnormalised.iter().map(|(_, p)| p / max).sum();
 
         // Normalise.
         self.entries = unnormalised
             .into_iter()
-            .map(|(hyp, p)| (hyp, p / marginal))
+            .map(|(hyp, p)| (hyp, (p / max) / total_scaled))
             .collect();
 
         Ok(())
@@ -196,9 +217,9 @@ impl BayesModel {
 
 The `likelihood_fn: F` parameter is a generic closure `Fn(&str, &str) -> f64` that the caller provides. It takes a hypothesis name and an evidence label, and returns the probability of observing that evidence given that hypothesis is true. This design is flexible: the same `BayesModel` struct works for medical screening, coin fairness testing, text classification, or any other Bayesian inference problem — the domain knowledge lives in the closure.
 
-If the evidence has probability zero under every hypothesis, the marginal is zero and dividing by it would produce NaN (not-a-number) for every posterior. `update` reports that case as `BayesError::ZeroMarginal` and leaves the model unchanged, so a bad likelihood function cannot silently corrupt the model. The explicit `is_nan()` check matters because every comparison with NaN is `false`, so `marginal <= 0.0` alone would let a NaN through.
+The update first checks every returned likelihood. A negative, NaN, or infinite value produces `BayesError::InvalidLikelihood` before any state changes. If every likelihood is zero, the marginal is zero and division would produce NaN for every posterior. `update` reports that case as `BayesError::ZeroMarginal`, again leaving the model unchanged. Scaling by the largest unnormalised posterior before summing also avoids overflow in the marginal.
 
-The normalization step divides each unnormalized posterior by `marginal`, the **marginal likelihood** `P(E)`$ in Bayes' formula. After normalization, the posteriors sum to 1.0 again and become the new priors for the next update. This is the mechanism that makes sequential Bayesian inference work: each `update` call is idempotent in structure, and calling it many times accumulates evidence into progressively more confident beliefs.
+The normalization step divides each unnormalized posterior by the **marginal likelihood** `P(E)`$ in Bayes' formula (using a scaled form of the division in the code). After normalization, the posteriors sum to approximately 1.0 again and become the new priors for the next update. This is the mechanism that makes sequential Bayesian inference work: each `update` call is idempotent in structure, and calling it many times accumulates evidence into progressively more confident beliefs.
 
 
 ## Correlation and Frequentist Modules
@@ -312,17 +333,17 @@ Test 1: 100 rolls, fairly even distribution
   Face:     1     2     3     4     5     6
   Observed:    18    16    15    17    19    15
   Expected:  16.7  16.7  16.7  16.7  16.7  16.7
-  χ² = 0.8000, df = 5, p-value = 9.748543e-1
+  χ² = 0.8000, df = 5, p-value = 9.770333e-1
   → FAIL TO REJECT H₀ — die appears fair
 
 Test 2: 100 rolls, suspicious number of 6s
   Face:     1     2     3     4     5     6
   Observed:    10     8    12     9    11    50
-  χ² = 80.6000, df = 5, p-value = 4.707346e-14
+  χ² = 80.6000, df = 5, p-value = 6.285155e-16
   → REJECT H₀ — die appears loaded!
 ```
 
-In the first test the counts differ only slightly from 16.7, giving a small χ² of 0.8 and a p-value of about 0.97: a fair die would produce results at least this uneven 97% of the time, so we have no reason to suspect it. In the second test, 50 sixes out of 100 rolls produce χ² = 80.6 and a p-value around 5 × 10⁻¹⁴: essentially impossible for a fair die, so we reject the null hypothesis that the die is fair. Remember the caveat stated in `frequentist.rs`: a small p-value says the data would be very unlikely *if* the die were fair; it is not the probability that the die is fair.
+In the first test the counts differ only slightly from 16.7, giving a small χ² of 0.8 and a p-value of about 0.977: a fair die would produce results at least this uneven roughly 98% of the time, so we have no reason to suspect it. In the second test, 50 sixes out of 100 rolls produce χ² = 80.6 and a p-value of about 6.3 × 10⁻¹⁶: essentially impossible for a fair die, so we reject the null hypothesis that the die is fair. The p-values are computed from the chi-squared upper tail through a regularized incomplete gamma calculation, not the Wilson-Hilferty approximation. Remember the caveat stated in `frequentist.rs`: a small p-value says the data would be very unlikely *if* the die were fair; it is not the probability that the die is fair.
 
 
 ## Wrap-up
@@ -333,4 +354,4 @@ The Rust implementation demonstrates an important design principle: the `Fn(&str
 
 The `BayesError` enum, with its `Display` and `Error` implementations, models how professional Rust libraries handle domain-specific errors: typed variants that callers can match on, human-readable messages for display, and full compatibility with the standard error trait ecosystem.
 
-The next chapter takes us in a different direction — from numerical probability to symbolic algebra. Instead of computing approximate floating-point answers, we will manipulate mathematical expressions in their symbolic form, applying differentiation and integration rules exactly as a human mathematician would with pencil and paper.
+The next chapter takes us in a different direction — from numerical probability to symbolic algebra. Instead of sampling distributions or evaluating a formula at individual points, we will manipulate mathematical expressions in their symbolic form, applying differentiation and integration rules as a human mathematician would with pencil and paper. The coefficients are still `f64` values in that implementation, but the rules act on the expression structure.

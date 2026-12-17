@@ -8,9 +8,9 @@ String utility functions ported from the Common Lisp `myutils` library.
 |---------|-------|
 | `&str` vs `String` | All functions demonstrate borrowing vs ownership |
 | `Result<T, E>` | `file_to_string` returns `io::Result<String>` |
-| Pattern matching | Iterator methods like `.any()`, `.position()` |
+| Pattern matching | The `match` on characters in `node_name_from_uri` |
 | `#[cfg(test)]` modules | Inline unit tests |
-| Iterator combinators | `.chars()`, `.filter()`, `.collect()` |
+| UTF-8 character iteration | `node_name_from_uri` walks `.chars()` |
 | Doc comments (`///`) | Every public function has documentation |
 
 ## API
@@ -21,7 +21,7 @@ String utility functions ported from the Common Lisp `myutils` library.
 | `file_to_string(path)` | Read entire file into a `String` |
 | `node_name_from_uri(uri)` | Convert URI to safe node name |
 | `contains_any(s, candidates)` | Check if string contains any of the candidates |
-| `trim_punctuation(s)` | Strip leading/trailing punctuation |
+| `trim_punctuation(s)` | Trim leading/trailing non-alphanumeric characters |
 
 ## Build & Test
 
@@ -44,7 +44,7 @@ assert_eq!(name, "example_com_page");
 Run the full example:
 
 ```bash
-cargo run --example example
+cargo run --example stringutils-example
 ```
 
 ## Source

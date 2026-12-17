@@ -106,7 +106,7 @@ cargo run --bin lightpanda-cli -- --help
 Run the library example (requires `lightpanda` on PATH):
 
 ```bash
-cargo run --example example -- https://markwatson.com/
+cargo run --example lightpanda-example -- https://markwatson.com/
 ```
 
 ## Source

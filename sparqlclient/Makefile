@@ -6,7 +6,7 @@ check:
 	cargo fmt -p sparqlclient -- --check
 
 run:
-	cargo run -p sparqlclient --example example
+	cargo run -p sparqlclient --example sparqlclient-example
 
 test:
 	cargo test -p sparqlclient

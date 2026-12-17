@@ -42,7 +42,8 @@ fn main() {
 
     // === file_to_string ===
     println!("\n=== file_to_string ===");
-    match file_to_string("Cargo.toml") {
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    match file_to_string(manifest) {
         Ok(content) => {
             let first_line = content.lines().next().unwrap_or("");
             println!("First line of Cargo.toml: {first_line}");

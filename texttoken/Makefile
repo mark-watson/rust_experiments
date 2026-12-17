@@ -6,7 +6,7 @@ check:
 	cargo fmt -p texttoken -- --check
 
 run:
-	cargo run -p texttoken --example example
+	cargo run -p texttoken --example texttoken-example
 
 test:
 	cargo test -p texttoken

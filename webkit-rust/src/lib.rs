@@ -137,7 +137,7 @@ impl WebKitApp {
         }
     }
 
-    /// Navigate the web view to a URL (e.g. "https://example.com" or "file:///...").
+    /// Navigate the web view to a URL (e.g. "<https://example.com>" or "file:///...").
     pub fn load_url(&self, url: &str) {
         let c_url = to_cstring(url, "URL");
         unsafe {

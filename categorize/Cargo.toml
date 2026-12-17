@@ -6,3 +6,7 @@ description = "Text categorization and extractive summarization"
 license = "Apache-2.0"
 
 [dependencies]
+
+[[example]]
+name = "categorize-example"
+path = "examples/example.rs"

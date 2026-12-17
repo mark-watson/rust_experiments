@@ -1,7 +1,7 @@
 //! Model weight initialization and parameter storage.
 //!
 //! Mirrors the Common Lisp `*state-dict*` / `*params*` pattern:
-//! - `StateDict` maps string keys → 2D weight matrices (Vec<Vec<Value>>).
+//! - `StateDict` maps string keys → 2D weight matrices (`Vec<Vec<Value>>`).
 //! - `params` is a flat Vec of all trainable Values for the optimizer.
 
 use crate::value::{val, Value};

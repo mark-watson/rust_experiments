@@ -30,7 +30,7 @@ An Ollama LLM API client, ported from Common Lisp `ollama`.
 | Environment Variable | Default | Description |
 |---------------------|---------|-------------|
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama API URL |
-| `OLLAMA_MODEL` | `llama3.2` | Model to use |
+| `OLLAMA_MODEL` | `qwen3.5:2b` | Model to use |
 
 ## Build & Test
 
@@ -55,13 +55,13 @@ println!("{response}");
 Run the full example (requires a running Ollama server):
 
 ```bash
-cargo run --example example
+cargo run --example ollamaclient-example
 ```
 
 Set a custom model:
 
 ```bash
-OLLAMA_MODEL=llama3.2 cargo run --example example
+OLLAMA_MODEL=llama3.2 cargo run --example ollamaclient-example
 ```
 
 ## Source

@@ -227,10 +227,11 @@ fn tokenize_string(input: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Extract valid entity numbers from a user's input string.
+/// Extract positive numeric tokens from a user's input string.
 ///
 /// Entity lists shown to the user are 1-based, so `0` is dropped along
-/// with non-numeric tokens.
+/// with non-numeric tokens. This parser does not check the upper bound
+/// against the number of entities returned by the model.
 fn parse_selection_indices(input: &str) -> Vec<usize> {
     tokenize_string(input)
         .iter()

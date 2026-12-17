@@ -57,7 +57,7 @@ for s in &scores {
 Run the full example:
 
 ```bash
-cargo run --example example
+cargo run --example categorize-example
 ```
 
 ## Source

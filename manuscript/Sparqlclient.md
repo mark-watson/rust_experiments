@@ -9,7 +9,7 @@ The realization of that vision is the **Linked Open Data** cloud: billions of fa
 
 **SPARQL** (SPARQL Protocol and RDF Query Language) is the SQL of the Semantic Web — a standard query language for retrieving data from RDF stores. A SPARQL endpoint is a web service that accepts SPARQL queries and returns structured results. DBpedia and Wikidata both expose public SPARQL endpoints, making their entire knowledge graphs accessible to any program that can send an HTTP request.
 
-Why does this matter for AI? Large Language Models are powerful, but they have two well-known limitations: they hallucinate (generate plausible-sounding false statements), and their knowledge is frozen at training time. Knowledge graphs are the opposite: their facts are explicitly authored, citable, updateable, and machine-verifiable. Combining LLMs with knowledge graphs — using SPARQL queries to ground LLM outputs in verifiable facts, or to retrieve current information not in training data — is one of the most active areas in applied AI. The chapter after this one demonstrates exactly this combination, using Gemini to identify entities and knowledge graphs to fill in the facts.
+Why does this matter for AI? Large Language Models are powerful, but they have two well-known limitations: they hallucinate (generate plausible-sounding false statements), and their knowledge is frozen at training time. Knowledge graphs are the opposite: their facts are explicitly authored, citable, updateable, and machine-verifiable. Combining LLMs with knowledge graphs — using SPARQL queries to ground LLM outputs in verifiable facts, or to retrieve current information not in training data — is one of the most active areas in applied AI. The Knowledge Base Navigator chapter, two chapters after this one, demonstrates this combination using Gemini to identify entities and to fill in the facts.
 
 In this chapter we build a client library for querying SPARQL endpoints. This project is ported from the Common Lisp `sparql` library.
 
@@ -28,7 +28,7 @@ edition = "2021"
 
 [dependencies]
 reqwest = { version = "0.12", features = ["blocking", "json"] }
-serde = { version = "1" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 urlencoding = "2"
 ```
@@ -38,7 +38,7 @@ We use `reqwest`'s `blocking` feature rather than its async API to keep the code
 
 ## Custom Error Enums
 
-Network and parse operations fail in distinct ways: the connection might drop, the server might return invalid JSON, or the JSON might not conform to the SPARQL results format. Wrapping all failures into a single `Box<dyn Error>` loses the distinction between recoverable and unrecoverable errors. A typed enum preserves it:
+Network and parse operations fail in distinct ways: the connection might drop, the server might return invalid JSON, or the JSON might not conform to the SPARQL results format. Wrapping all failures into a single `Box<dyn Error>` loses the distinction between transport failures, JSON syntax errors, and result-shape errors. A typed enum preserves that distinction:
 
 ```rust
 use std::fmt;
@@ -108,7 +108,7 @@ impl From<serde_json::Error> for SparqlError {
 
 Implementing `From<reqwest::Error>` and `From<serde_json::Error>` for `SparqlError` is the critical piece. It enables the `?` operator to automatically convert errors from both libraries into our `SparqlError` type. Inside any function returning `Result<T, SparqlError>`, you can write `reqwest_call?` and `serde_json_call?` and the compiler inserts the conversion. This is Rust's answer to exception inheritance hierarchies: explicit, type-safe, and visible in the function signature.
 
-A caller who receives a `SparqlError` can match on its variants to decide how to handle each case — retry on `Http`, log and skip on `Json`, alert on `ParseError`. With a bare `Box<dyn Error>`, this distinction is lost and every error must be treated identically.
+A caller who receives a `SparqlError` can match on its variants to choose a handling policy. Every non-success HTTP status becomes `Http`, including both a malformed query (400) and a rate limit (429), so inspect the underlying `reqwest::Error::status()` before deciding whether to retry. `Json` identifies malformed JSON, while `ParseError` means the JSON was valid but did not have the expected SPARQL result shape. With a bare `Box<dyn Error>`, these distinctions are lost.
 
 
 ## Sending and Parsing SPARQL Queries
@@ -329,7 +329,7 @@ The Wikidata query finds German computer scientists using Wikidata's property co
 Run it with an active internet connection:
 
 ```bash
-$ cargo run --example example -p sparqlclient
+$ cargo run --example sparqlclient-example -p sparqlclient
 === DBpedia Query ===
 
 Query: SELECT ?s ?p WHERE { ?s ?p "Berlin"@en } LIMIT 5
@@ -384,4 +384,4 @@ The SPARQL client is a compact but powerful interface to humanity's largest publ
 
 The patterns here — typed error enums with `From` conversions, `Option` chaining for safe JSON navigation, `urlencoding` for safe URL construction — are the same patterns that appear in production data-pipeline code at scale. The approach of using `serde_json::Value` for dynamic JSON structures (rather than rigid typed structs) is particularly useful for APIs where the response schema varies by query, which is the normal case for SPARQL endpoints.
 
-The knowledge graph connection matters beyond this chapter: Wikidata alone contains over 11 billion statements about 100 million entities, continuously maintained and updated. Integrating this into your AI applications gives them access to verified, citable facts that no language model's training data can fully replicate. The next chapter builds on this directly — combining an LLM's ability to identify and describe entities with the knowledge graph's guarantee of factual accuracy — to create an interactive knowledge base navigator.
+The knowledge graph connection matters beyond this chapter: Wikidata alone contains over 11 billion statements about 100 million entities, continuously maintained and updated. Integrating this into your AI applications gives them access to verified, citable facts that no language model's training data can fully replicate. The Knowledge Base Navigator chapter builds on this idea two chapters from now, after the Ollama chapter — combining an LLM's ability to identify and describe entities with retrieved knowledge to create an interactive navigator.

@@ -8,7 +8,7 @@ Ollama manages the entire local model lifecycle: downloading quantized weights f
 
 In this chapter we build a Rust client library for Ollama with a clean, typed API and idiomatic error handling. We also learn several patterns that appear in any Rust application that calls external HTTP services: custom error enums, `serde` derive macros for JSON, `reqwest` for HTTP, and environment variables for configuration.
 
-If you want to go deeper into Ollama — including tool use, agents, Retrieval-Augmented Generation (RAG), embeddings, and multi-model pipelines — see my book [Ollama in Action](https://leanpub.com/ollama-in-action).
+If you want to go deeper into Ollama — including tool use, agents, Retrieval-Augmented Generation (RAG), embeddings, and multi-model pipelines — see my book [Ollama in Action](https://leanpub.com/ollama).
 
 The source code for this chapter is in the **ollamaclient** crate.
 
@@ -27,7 +27,7 @@ Or download the installer from [ollama.com](https://ollama.com). After installat
 ollama serve
 ```
 
-This starts a local server on port 11434. The service runs in the background and manages model loading, GPU memory, and request handling.
+This starts a local server on port 11434 in the foreground. Leave that terminal open while you run the examples. On macOS, `brew services start ollama` starts the service in the background instead.
 
 
 ## Downloading and Running Models
@@ -35,13 +35,13 @@ This starts a local server on port 11434. The service runs in the background and
 Ollama uses a Docker-like model for pulling and running models. To download a model:
 
 ```bash
-ollama pull llama3.2
+ollama pull qwen3.5:2b
 ```
 
-This downloads Meta's Llama 3.2 with 3 billion parameters, quantized to about 2 GB. You can interact with it immediately from the command line:
+This downloads the chapter's default model, Qwen3.5 2B, quantized to about 3 GB. You can interact with it immediately from the command line:
 
 ```bash
-ollama run llama3.2 "What is the capital of France?"
+ollama run qwen3.5:2b "What is the capital of France?"
 ```
 
 Some recommended models to start with:
@@ -50,7 +50,7 @@ Some recommended models to start with:
 |-------|------|-----------|
 | llama3.2 | 2 GB | Fast, good general purpose |
 | gemma3:4b | 3 GB | Google's small model, strong reasoning |
-| qwen3.5:2b | ~1.5 GB | Lightweight and fast; this chapter's default model |
+| qwen3.5:2b | ~3 GB | Lightweight and fast; this chapter's default model |
 | deepseek-r1:7b | 4.7 GB | Strong reasoning with explicit chain-of-thought |
 
 
@@ -360,7 +360,7 @@ These are thin wrappers that construct specific prompt formats. The `format!` ma
 
 ## Running the Example
 
-The `examples/example.rs` file exercises all four public methods:
+The `examples/example.rs` file exercises all four completion helpers:
 
 ```rust
 use ollamaclient::OllamaClient;
@@ -369,6 +369,7 @@ fn main() {
     // Reads OLLAMA_HOST and OLLAMA_MODEL from the environment, with defaults.
     let client = OllamaClient::new();
     println!("Using model: {}\n", client.model);
+    let mut failures = 0usize;
 
     println!("=== With system prompt ===");
     match client.completions_with_system(
@@ -376,13 +377,19 @@ fn main() {
         "What is Rust?",
     ) {
         Ok(response) => println!("{response}\n"),
-        Err(e) => eprintln!("Error: {e}\n"),
+        Err(e) => {
+            eprintln!("Error: {e}\n");
+            failures += 1;
+        }
     }
 
     println!("=== Basic completion ===");
     match client.completions("What is the capital of France?") {
         Ok(response) => println!("{response}\n"),
-        Err(e) => eprintln!("Error: {e}\n"),
+        Err(e) => {
+            eprintln!("Error: {e}\n");
+            failures += 1;
+        }
     }
 
     println!("=== Summarize ===");
@@ -394,23 +401,34 @@ fn main() {
          and its ownership model guarantees memory safety and thread safety.",
     ) {
         Ok(response) => println!("{response}\n"),
-        Err(e) => eprintln!("Error: {e}\n"),
+        Err(e) => {
+            eprintln!("Error: {e}\n");
+            failures += 1;
+        }
     }
 
     println!("=== Answer question ===");
     match client.answer_question("What is 2+2?") {
         Ok(response) => println!("{response}\n"),
-        Err(e) => eprintln!("Error: {e}\n"),
+        Err(e) => {
+            eprintln!("Error: {e}\n");
+            failures += 1;
+        }
     }
 
-    println!("All examples completed successfully!");
+    if failures == 0 {
+        println!("All examples completed successfully!");
+    } else {
+        eprintln!("\n{failures} example request(s) failed.");
+        std::process::exit(1);
+    }
 }
 ```
 
 Run it with a local Ollama server. LLM output varies between models and between runs, so your wording will differ:
 
 ```bash
-$ cargo run --example example -p ollamaclient
+$ cargo run --example ollamaclient-example -p ollamaclient
 Using model: qwen3.5:2b
 
 === With system prompt ===
@@ -432,10 +450,10 @@ ownership model without using a garbage collector.
 All examples completed successfully!
 ```
 
-To use a different model:
+The example reports failure and exits with a nonzero status if any request fails. To use a different model that you have already pulled:
 
 ```bash
-OLLAMA_MODEL=llama3.2 cargo run --example example -p ollamaclient
+OLLAMA_MODEL=llama3.2 cargo run --example ollamaclient-example -p ollamaclient
 ```
 
 
@@ -524,4 +542,3 @@ Running LLMs locally with Ollama gives you a private, cost-free, offline-capable
 The real excitement begins when you combine the tools from this book: imagine piping documents through the **texttoken** tokenizer, extracting named entities with the **entities** crate, scoring topic relevance with **categorize**, and then using Ollama to generate a final narrative summary that weaves all the extracted information together into a coherent paragraph. Each component does what it does best — the rule-based NLP pipeline is fast and interpretable, the LLM fills in the narrative intelligence that heuristics cannot provide.
 
 The next chapter takes the LLM integration one step further: a conversational knowledge base navigator that uses the Gemini API to identify entities in natural language queries, then retrieves encyclopedic information about those entities — a two-stage pipeline where the LLM is both the entry point and the retrieval engine.
-

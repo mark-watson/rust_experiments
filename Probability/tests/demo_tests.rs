@@ -6,7 +6,8 @@
 use probability::bayes::BayesModel;
 use probability::correlation::{correlation_matrix, mean, pearson_r, spearman_rho, std_dev};
 use probability::frequentist::{
-    chi_squared_test, confidence_interval_proportion, phi_approx, z_score, z_test_proportion,
+    chi_squared_independence_test, chi_squared_test, confidence_interval_proportion, phi_approx,
+    z_score, z_test_proportion,
 };
 
 // =========================================================================
@@ -486,22 +487,11 @@ fn demo_medical_screening_frequentist() {
     println!("  Test−   (FN)  {:>7}   (TN) {:>7}", fn_, tn);
     println!("  Total:  sick = {sick}, healthy = {healthy}\n");
 
-    // Chi-squared test of independence
+    // Chi-squared test of independence for this 2-by-2 table.
+    let table = [[tp as f64, fp as f64], [fn_ as f64, tn as f64]];
+    let result = chi_squared_independence_test(&table);
     let positives = tp + fp;
-    let negatives = fn_ + tn;
-    let disease_pos = tp + fn_;
-    let disease_neg = fp + tn;
     let nf = n as f64;
-
-    let e_tp = (positives as f64 * disease_pos as f64) / nf;
-    let e_fp = (positives as f64 * disease_neg as f64) / nf;
-    let e_fn = (negatives as f64 * disease_pos as f64) / nf;
-    let e_tn = (negatives as f64 * disease_neg as f64) / nf;
-
-    let result = chi_squared_test(
-        &[tp as f64, fp as f64, fn_ as f64, tn as f64],
-        &[e_tp, e_fp, e_fn, e_tn],
-    );
 
     println!("--- 2. Chi-Squared Test of Independence ---");
     println!("  {result}");

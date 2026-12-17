@@ -7,7 +7,7 @@
 //! - **Iterators**: Custom iteration over characters with `.chars()`
 //! - **`Vec<String>`**: Dynamic arrays of owned strings
 //! - **Builder pattern**: `TokenizerBuilder` for configurable tokenization
-//! - **`char` methods**: `.is_alphanumeric()`, `.is_whitespace()`
+//! - **`char` comparisons**: explicit delimiter and discard sets
 //! - **Closures**: Used with `.filter()`, `.map()`, `.any()`
 //!
 //! ## Example
@@ -54,7 +54,7 @@ pub fn tokenize(input: &str) -> Vec<String> {
     TokenizerBuilder::new().tokenize(input)
 }
 
-/// Tokenize a string but keep URI-safe delimiters (don't split on `/`, `?`, `=`).
+/// Tokenize a string but keep URI-safe delimiters (don't split on `/`, `?`, or `:`).
 ///
 /// Useful when the input may contain URLs that should not be broken apart.
 ///

@@ -26,7 +26,9 @@ fn main() {
                 ga.average_fitness()
             );
         }
-        ga.evolve();
+        if gen < 100 {
+            ga.evolve();
+        }
     }
 
     println!("\nFinal best fitness: {:.0} / 20", ga.best_fitness());

@@ -257,14 +257,23 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
         }
     }
 
-    /// Keep the population diverse: if a chromosome is identical to one
-    /// earlier in the list, flip one of its genes.
+    /// Try to keep the population diverse by flipping a gene whenever a
+    /// chromosome duplicates an earlier one.
+    ///
+    /// A chromosome gets at most `num_genes` attempts. Very small gene spaces
+    /// may not contain enough unique bit strings to remove every duplicate.
     fn remove_duplicates(&mut self) {
         let mut rng = rand::rng();
+        self.remove_duplicates_with_rng(&mut rng);
+    }
+
+    fn remove_duplicates_with_rng(&mut self, rng: &mut impl Rng) {
         // Index 0 (the best) is always kept as-is; later copies are changed.
         for i in 1..self.chromosomes.len() {
-            let is_duplicate = self.chromosomes[..i].contains(&self.chromosomes[i]);
-            if is_duplicate {
+            for _ in 0..self.num_genes {
+                if !self.chromosomes[..i].contains(&self.chromosomes[i]) {
+                    break;
+                }
                 let g = rng.random_range(0..self.num_genes);
                 self.chromosomes[i].flip(g);
             }
@@ -298,6 +307,7 @@ impl<F: Fn(&[bool]) -> f64> GeneticAlgorithm<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
 
     /// OneMax problem: maximize the number of true bits.
     fn onemax_fitness(genes: &[bool]) -> f64 {
@@ -400,6 +410,38 @@ mod tests {
     #[should_panic]
     fn test_zero_population_rejected() {
         let _ = GeneticAlgorithm::new(10, 0, onemax_fitness);
+    }
+
+    #[test]
+    fn test_remove_duplicates_retries_after_collisions() {
+        let mut ga = GeneticAlgorithm::new(4, 4, onemax_fitness);
+        ga.chromosomes = vec![
+            Chromosome {
+                genes: vec![false; 4],
+                fitness: 0.0,
+            },
+            Chromosome {
+                genes: vec![false; 4],
+                fitness: 0.0,
+            },
+            Chromosome {
+                genes: vec![true, false, false, false],
+                fitness: 0.0,
+            },
+            Chromosome {
+                genes: vec![false; 4],
+                fitness: 0.0,
+            },
+        ];
+
+        let mut rng = StdRng::seed_from_u64(7);
+        ga.remove_duplicates_with_rng(&mut rng);
+
+        for i in 0..ga.chromosomes.len() {
+            for j in 0..i {
+                assert_ne!(ga.chromosomes[i].genes, ga.chromosomes[j].genes);
+            }
+        }
     }
 
     #[test]

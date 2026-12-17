@@ -11,7 +11,7 @@ The source code for this chapter is in the **knowledge-base-navigator** crate.
 
 ## Design: A Two-Stage LLM Pipeline
 
-The system runs a **REPL loop** (Read-Eval-Print Loop) — a conversational interface where the user types a query, the system responds, and the cycle repeats. Each cycle has two LLM calls:
+The system runs a **REPL loop** (Read-Eval-Print Loop) — a conversational interface where the user types a query, the system responds, and the cycle repeats. A successful, nonempty query with a numeric selection makes two LLM calls; empty input, end of input, and an empty selection do not.
 
 **Stage 1 — Entity Extraction**: The user's input (which might be raw entity names, a sentence, or a descriptive phrase) is sent to Gemini with a prompt asking it to identify encyclopedic entities and return a numbered list. This stage normalizes any input format into a clean list that the user can select from.
 
@@ -201,12 +201,12 @@ Two details in `chat_completion` are worth noticing. First, the API key travels 
 
 Splitting construction into `new` (which reads the environment) and `with_api_key` (which takes the key as an argument) makes the client testable: unit tests can call `with_api_key("")` to check the missing-key error without modifying the process's environment variables.
 
-The `chat_completion` method's final expression is a chain of `Option` operations navigating from the top-level response down to the text of the first content part. Each `.and_then` continues only if the previous step succeeded; `.ok_or_else` converts the final `Option` to a `Result`. The nesting in the Gemini API response (response → candidates → first candidate → content → parts → first part → text) is deep, and this chain handles it without any nesting of `match` or `if let` blocks.
+The chain assigned to `text` in `chat_completion` uses `Option` operations to navigate from the top-level response down to the text of the first content part. Each `.and_then` continues only if the previous step succeeded; the final `text.ok_or_else(...)` converts the `Option` to a `Result`. The nesting in the Gemini API response (response → candidates → first candidate → content → parts → first part → text) is deep, and this chain handles it without any nesting of `match` or `if let` blocks.
 
 
 ## Tokenizer Utilities
 
-The navigator needs two simple text-processing functions: one to split user input into tokens (for normalizing various separator styles), and one to extract valid integer indices from a space-separated number list:
+The navigator needs two simple text-processing functions: one to split user input into tokens (for normalizing various separator styles), and one to extract positive numeric tokens from a space-separated number list:
 
 ```rust
 /// Parse a space/comma/tab-separated string into tokens.
@@ -219,10 +219,11 @@ fn tokenize_string(input: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Extract valid entity numbers from a user's input string.
+/// Extract positive numeric tokens from a user's input string.
 ///
 /// Entity lists shown to the user are 1-based, so `0` is dropped along
-/// with non-numeric tokens.
+/// with non-numeric tokens. This parser does not check the upper bound
+/// against the number of entities returned by the model.
 fn parse_selection_indices(input: &str) -> Vec<usize> {
     tokenize_string(input)
         .iter()
@@ -232,7 +233,7 @@ fn parse_selection_indices(input: &str) -> Vec<usize> {
 }
 ```
 
-`parse_selection_indices` demonstrates a pattern common in interactive tools: accept a string from the user, extract valid values, and silently ignore invalid ones. A user who types "1 abc 3" gets indices `[1, 3]` without any error message — the intent is clear and the invalid token is just noise. `.parse::<usize>().ok()` converts a parse success to `Some(n)` and a parse failure to `None`; `filter_map` keeps only the `Some` values.
+`parse_selection_indices` demonstrates a pattern common in interactive tools: accept a string from the user, extract numeric values, and silently ignore non-numeric tokens. A user who types "1 abc 3" gets indices `[1, 3]` without any error message. `.parse::<usize>().ok()` converts a parse success to `Some(n)` and a parse failure to `None`; `filter_map` keeps only the `Some` values. The function checks only that the numbers are positive. It does not check them against the number of entities returned by the model, so a token such as `999` is passed on to the second prompt.
 
 
 ## The Interactive Pipeline
@@ -371,11 +372,15 @@ export GOOGLE_API_KEY="your-api-key-here"
 cargo run -p knowledge-base-navigator
 ```
 
-A session might look like this:
+An abridged session might look like this:
 
 ```text
-Enter entity names or a descriptive sentence (or 'quit'):
+============= GEMINI KNOWLEDGE BASE NAVIGATOR =============
+
+Enter entity names separated by space or a descriptive sentence (or type 'quit' to exit):
 > Einstein Bohr quantum mechanics
+
+[Extracting entities using Gemini 2.5 Flash...]
 
 --- IDENTIFIED ENTITIES ---
 1. Albert Einstein — German-born theoretical physicist who developed the theory of
@@ -385,8 +390,10 @@ Enter entity names or a descriptive sentence (or 'quit'):
 3. Quantum mechanics — Branch of physics describing nature at atomic and subatomic scales.
 ---------------------------
 
-Enter entity numbers for detailed information:
+Enter the numbers of the entities you want detailed information for (space separated):
 > 1 2
+
+[Fetching detailed facts and relationships for selected entities...]
 
 Albert Einstein (1879–1955):
 - Born in Ulm, Germany

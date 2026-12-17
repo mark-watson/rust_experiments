@@ -6,7 +6,7 @@ check:
 	cargo fmt -p mazesearch -- --check
 
 run:
-	cargo run -p mazesearch --example example
+	cargo run -p mazesearch --example mazesearch-example
 
 test:
 	cargo test -p mazesearch

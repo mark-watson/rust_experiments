@@ -6,7 +6,7 @@ check:
 	cargo fmt -p genetic -- --check
 
 run:
-	cargo run -p genetic --example example
+	cargo run -p genetic --example genetic-example
 
 test:
 	cargo test -p genetic

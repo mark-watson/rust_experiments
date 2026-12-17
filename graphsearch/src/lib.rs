@@ -49,6 +49,8 @@ impl<T> Edge<T> {
 }
 
 /// A graph of nodes connected by weighted, directed edges.
+///
+/// Edge costs are validated as finite and non-negative when added.
 #[derive(Debug, Clone)]
 pub struct Graph<T> {
     edges: Vec<Edge<T>>,
@@ -61,12 +63,28 @@ impl<T: Eq + Hash + Clone> Graph<T> {
     }
 
     /// Add a one-way edge from `from` to `to`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `cost` is not finite and non-negative.
     pub fn add_edge(&mut self, from: T, to: T, cost: f64) {
+        assert!(
+            cost.is_finite() && cost >= 0.0,
+            "edge cost must be finite and non-negative, got {cost}"
+        );
         self.edges.push(Edge::new(from, to, cost));
     }
 
     /// Add a two-way edge: one edge in each direction with the same cost.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `cost` is not finite and non-negative.
     pub fn add_edge_undirected(&mut self, a: T, b: T, cost: f64) {
+        assert!(
+            cost.is_finite() && cost >= 0.0,
+            "edge cost must be finite and non-negative, got {cost}"
+        );
         self.edges.push(Edge::new(a.clone(), b.clone(), cost));
         self.edges.push(Edge::new(b, a, cost));
     }
@@ -217,7 +235,8 @@ fn dfs_recursive<T: Eq + Hash + Clone>(
 ///
 /// `heuristic` is a function `fn(&T) -> f64` that estimates the remaining
 /// cost from a node to the goal. It must be admissible (never overestimate)
-/// for the result to be optimal.
+/// for the result to be optimal. Edge costs are finite and non-negative by
+/// construction through [`Graph::add_edge`] and [`Graph::add_edge_undirected`].
 pub fn a_star<T, H>(graph: &Graph<T>, start: &T, goal: &T, heuristic: H) -> SearchResult<T>
 where
     T: Eq + Hash + Clone,
@@ -233,7 +252,7 @@ where
 
     impl<T: Eq> PartialEq for State<T> {
         fn eq(&self, other: &Self) -> bool {
-            self.estimated == other.estimated
+            self.estimated.total_cmp(&other.estimated) == Ordering::Equal
         }
     }
     impl<T: Eq> Eq for State<T> {}
@@ -485,5 +504,12 @@ mod tests {
         let ny = g.neighbors(&"Y");
         assert!(nx.iter().any(|(n, _)| n == &"Y"));
         assert!(ny.iter().any(|(n, _)| n == &"X"));
+    }
+
+    #[test]
+    #[should_panic(expected = "non-negative")]
+    fn test_negative_edge_cost_rejected() {
+        let mut g: Graph<&str> = Graph::new();
+        g.add_edge("A", "B", -1.0);
     }
 }

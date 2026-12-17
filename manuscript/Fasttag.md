@@ -217,7 +217,7 @@ pub fn tag(words: &[&str]) -> Vec<String> {
 }
 ```
 
-The working variable `tag` has type `&str`, not `String`. Every possible tag is either a lexicon entry (a `&'static str` slice of the embedded data) or a string literal like `"NN"` (also `&'static str`), so each rule can simply write `tag = "NN";` without allocating. We only convert to an owned `String` once per word, at the very end with `tag.to_string()`. The `matches!` macro is a compact way to compare against several values: `matches!(tag, "VBD" | "VBP" | "VB")` is `true` if `tag` equals any of the three.
+The working variable `tag` has type `&str`, not `String`. Every possible tag is either a lexicon entry (a `&'static str` slice of the embedded data) or a string literal like `"NN"` (also `&'static str`), so each rule can simply write `tag = "NN";` without allocating. The final `tag.to_string()` does allocate one owned string per word. There can also be temporary allocations inside `lookup` (for lowercase misses) and `is_number` (when commas are removed); it is the rule assignments and tag storage that stay allocation-free. The `matches!` macro is a compact way to compare against several values: `matches!(tag, "VBD" | "VBP" | "VB")` is `true` if `tag` equals any of the three.
 
 The lookup step reads naturally as a chain on `Option`: try the lexicon (`lookup`), *or else* check whether the word is a bracket, *or* fall back to `"NN"`. Each step only runs if the previous one returned `None`.
 
@@ -296,7 +296,7 @@ fn main() {
 Run it using Cargo:
 
 ```bash
-$ cargo run --example example -p fasttag
+$ cargo run --example fasttag-example -p fasttag
 === Basic POS tagging ===
 Words: ["the", "cat", "ran", "quickly"]
 Tags:  ["DT", "NN", "VBD", "RB"]
@@ -320,7 +320,7 @@ All examples completed successfully!
 
 The first sentence correctly identifies "President", "Bush", and "China" as proper nouns. In the second, "crashed" is found in the lexicon as `VBD` (past tense), so no rule needs to fire. In the last sentence, the lexicon's first tag for "painting" is `NN`, so Rule 8 turns it into a gerund (`VBG`), while "created" is looked up directly as `VBN`.
 
-The rule demonstrations deliberately use words that are *not* in the lexicon (common words like "quickly" and "cats" already have the right tag there, so no rule would fire). Each one starts as the default `NN`, and the suffix rules correct it: "photobombed" becomes a past participle, "glitchily" an adverb, "geospatial" an adjective, "chatbots" a plural noun, and "vlogging" a gerund. "3.14" is recognized as a number by Rule 2.
+The rule demonstrations deliberately use words that are *not* in the lexicon. Common words such as "cats" already have the right tag there, and "quickly" is also tagged `RB`; Rule 4 still fires on its suffix and assigns `RB` again. Each demonstration word starts as the default `NN`, and the suffix rules correct it: "photobombed" becomes a past participle, "glitchily" an adverb, "geospatial" an adjective, "chatbots" a plural noun, and "vlogging" a gerund. "3.14" is recognized as a number by Rule 2.
 
 
 ## Wrap-up

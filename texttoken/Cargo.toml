@@ -6,3 +6,7 @@ description = "Text tokenizer for NLP processing"
 license = "Apache-2.0"
 
 [dependencies]
+
+[[example]]
+name = "texttoken-example"
+path = "examples/example.rs"

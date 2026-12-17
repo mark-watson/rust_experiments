@@ -5,7 +5,7 @@ An OpenAI API client for chat completions and tool use (function calling).
 Run the example:
 
 ```
-cargo run --example example
+cargo run --example openaiclient-example
 ```
  
 ## Rust Concepts Covered
@@ -99,13 +99,13 @@ println!("{response}");
 Run the full example (requires `OPENAI_API_KEY`):
 
 ```bash
-OPENAI_API_KEY=sk-... cargo run -p openaiclient --example example
+OPENAI_API_KEY=sk-... cargo run -p openaiclient --example openaiclient-example
 ```
 
 Set a custom model:
 
 ```bash
-OPENAI_API_KEY=sk-... OPENAI_MODEL=gpt-4o cargo run -p openaiclient --example example
+OPENAI_API_KEY=sk-... OPENAI_MODEL=gpt-4o cargo run -p openaiclient --example openaiclient-example
 ```
 
 ## License

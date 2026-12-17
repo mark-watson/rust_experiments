@@ -53,7 +53,7 @@ for row in &results {
 Run the full example (requires internet access):
 
 ```bash
-cargo run --example example
+cargo run --example sparqlclient-example
 ```
 
 ## Source

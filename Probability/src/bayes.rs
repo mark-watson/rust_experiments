@@ -25,6 +25,8 @@ pub enum BayesError {
     ZeroPriors,
     /// A prior is negative, NaN, or infinite.
     InvalidPrior(String),
+    /// A likelihood is negative, NaN, or infinite.
+    InvalidLikelihood(String),
     /// The marginal likelihood P(E) is zero — evidence is impossible.
     ZeroMarginal,
     /// Hypothesis not found in the model.
@@ -41,6 +43,12 @@ impl fmt::Display for BayesError {
                 write!(
                     f,
                     "Invalid prior for '{h}': must be finite and non-negative"
+                )
+            }
+            BayesError::InvalidLikelihood(h) => {
+                write!(
+                    f,
+                    "Invalid likelihood for '{h}': must be finite and non-negative"
                 )
             }
             BayesError::ZeroMarginal => {
@@ -94,7 +102,7 @@ pub struct BayesModel {
 impl BayesModel {
     /// Create a Bayes model from a list of (hypothesis, prior) pairs.
     ///
-    /// Priors are automatically normalised so they sum to 1.
+    /// Priors are automatically normalised so they sum to approximately 1.
     ///
     /// # Errors
     ///
@@ -107,15 +115,16 @@ impl BayesModel {
                 return Err(BayesError::InvalidPrior(name.to_string()));
             }
         }
-        let total: f64 = priors.iter().map(|(_, p)| p).sum();
-        // Priors above are validated finite and non-negative, so the total
-        // can only be zero (empty or all-zero input), never NaN.
-        if total <= 0.0 {
+        let max_prior = priors.iter().map(|(_, p)| *p).fold(0.0_f64, f64::max);
+        // Priors above are validated finite and non-negative. Scaling by the
+        // largest value avoids overflow when adding values near f64::MAX.
+        if max_prior == 0.0 {
             return Err(BayesError::ZeroPriors);
         }
+        let total_scaled: f64 = priors.iter().map(|(_, p)| p / max_prior).sum();
         let entries = priors
             .into_iter()
-            .map(|(name, p)| (name.to_string(), p / total))
+            .map(|(name, p)| (name.to_string(), (p / max_prior) / total_scaled))
             .collect();
         Ok(Self { entries })
     }
@@ -133,27 +142,33 @@ impl BayesModel {
     where
         F: Fn(&str, &str) -> f64,
     {
-        // Compute unnormalised posteriors.
-        let unnormalised: Vec<(String, f64)> = self
-            .entries
-            .iter()
-            .map(|(hyp, prior)| {
-                let likelihood = likelihood_fn(hyp, evidence);
-                (hyp.clone(), likelihood * prior)
-            })
-            .collect();
+        // Compute unnormalised posteriors, rejecting invalid likelihoods
+        // before they can corrupt the model's probability invariant.
+        let mut unnormalised = Vec::with_capacity(self.entries.len());
+        for (hyp, prior) in &self.entries {
+            let likelihood = likelihood_fn(hyp, evidence);
+            if !likelihood.is_finite() || likelihood < 0.0 {
+                return Err(BayesError::InvalidLikelihood(hyp.clone()));
+            }
+            let weighted = likelihood * prior;
+            if !weighted.is_finite() {
+                return Err(BayesError::InvalidLikelihood(hyp.clone()));
+            }
+            unnormalised.push((hyp.clone(), weighted));
+        }
 
-        let marginal: f64 = unnormalised.iter().map(|(_, p)| p).sum();
-        // Reject NaN explicitly: a NaN marginal would otherwise normalise
-        // every posterior to NaN instead of reporting impossible evidence.
-        if marginal.is_nan() || marginal <= 0.0 {
+        let max = unnormalised.iter().map(|(_, p)| *p).fold(0.0_f64, f64::max);
+        if max == 0.0 {
             return Err(BayesError::ZeroMarginal);
         }
+        // Scale before summing so a set of large-but-finite unnormalised
+        // values cannot make the marginal overflow to infinity.
+        let total_scaled: f64 = unnormalised.iter().map(|(_, p)| p / max).sum();
 
         // Normalise.
         self.entries = unnormalised
             .into_iter()
-            .map(|(hyp, p)| (hyp, p / marginal))
+            .map(|(hyp, p)| (hyp, (p / max) / total_scaled))
             .collect();
 
         Ok(())
@@ -230,6 +245,24 @@ mod tests {
     fn test_impossible_evidence_rejected() {
         let mut model = BayesModel::new(vec![("a", 0.5), ("b", 0.5)]).unwrap();
         assert!(model.update("impossible", |_, _| 0.0).is_err());
+    }
+
+    #[test]
+    fn test_invalid_likelihood_rejected_without_changing_model() {
+        let mut model = BayesModel::new(vec![("a", 0.5), ("b", 0.5)]).unwrap();
+        let before = model.posteriors().to_vec();
+        for bad in [f64::NAN, f64::INFINITY, -0.1] {
+            let result = model.update("bad", |hyp, _| if hyp == "a" { bad } else { 1.0 });
+            assert!(matches!(result, Err(BayesError::InvalidLikelihood(_))));
+            assert_eq!(model.posteriors(), before.as_slice());
+        }
+    }
+
+    #[test]
+    fn test_large_priors_do_not_overflow() {
+        let model = BayesModel::new(vec![("a", f64::MAX), ("b", f64::MAX)]).unwrap();
+        assert!((model.posterior("a").unwrap() - 0.5).abs() < 1e-12);
+        assert!((model.posterior("b").unwrap() - 0.5).abs() < 1e-12);
     }
 
     #[test]

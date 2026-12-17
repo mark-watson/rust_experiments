@@ -58,7 +58,7 @@ println!("Best fitness: {}", ga.best_fitness());
 Run the full example:
 
 ```bash
-cargo run --example example
+cargo run --example genetic-example
 ```
 
 ## Source

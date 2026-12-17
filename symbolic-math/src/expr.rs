@@ -42,7 +42,9 @@ pub struct Variable {
     pub domain: Domain,
 }
 
-/// The domain of a symbolic variable.
+/// Domain metadata for a symbolic variable.
+///
+/// The current polynomial operations do not inspect this value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Domain {
     Real,
@@ -593,7 +595,7 @@ impl Integral {
         }
     }
 
-    /// Create a definite integral: ∫[a,b] f(x) dx
+    /// Create a definite integral: `∫[a,b] f(x) dx`
     pub fn definite(integrand: Polynomial, lower: Bound, upper: Bound) -> Self {
         Self {
             integrand,

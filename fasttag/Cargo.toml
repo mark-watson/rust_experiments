@@ -6,3 +6,7 @@ description = "Rule-based part-of-speech tagger"
 license = "Apache-2.0"
 
 [dependencies]
+
+[[example]]
+name = "fasttag-example"
+path = "examples/example.rs"

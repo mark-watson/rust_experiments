@@ -2,7 +2,7 @@
 //
 // Demonstrates simple completion and tool use (function calling) with OpenAI.
 // Run with:
-//   OPENAI_API_KEY=sk-... cargo run -p openaiclient --example example
+//   OPENAI_API_KEY=sk-... cargo run -p openaiclient --example openaiclient-example
 
 use openaiclient::{Message, OpenAiClient, Tool, ToolFunction};
 use serde_json::json;
@@ -97,7 +97,7 @@ fn tool_use_example(client: &OpenAiClient) -> Result<()> {
 fn main() -> Result<()> {
     if std::env::var("OPENAI_API_KEY").is_err() {
         eprintln!("Set OPENAI_API_KEY environment variable to run this example.");
-        eprintln!("Example: OPENAI_API_KEY=sk-... cargo run -p openaiclient --example example");
+        eprintln!("Example: OPENAI_API_KEY=sk-... cargo run -p openaiclient --example openaiclient-example");
         std::process::exit(1);
     }
 

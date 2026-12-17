@@ -6,7 +6,7 @@ check:
 	cargo fmt -p lightpanda -- --check
 
 run:
-	cargo run -p lightpanda --example example
+	cargo run -p lightpanda --example lightpanda-example
 
 test:
 	cargo test -p lightpanda

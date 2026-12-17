@@ -6,7 +6,7 @@
 //!
 //!   Sum rule:            ∫ (p + q) dx = ∫p dx + ∫q dx
 //!
-//!   Fundamental theorem: ∫[a,b] f(x) dx = F(b) − F(a)
+//!   Fundamental theorem: `∫[a,b] f(x) dx = F(b) − F(a)`
 //!                        where F is the antiderivative of f
 //!
 //! # Rust Concepts

@@ -32,7 +32,7 @@ serde_json = "1"
 
 The network has three layers: input, hidden, and output. It stores two weight matrices: one connecting inputs to hidden neurons (`w1`), and one connecting hidden neurons to output neurons (`w2`). Each hidden and output neuron also has a **bias** (`b1` and `b2`): a learned number added to the neuron's weighted sum. Without a bias, a neuron whose inputs are all zero always produces `sigmoid(0) = 0.5`, no matter what the weights are. The bias lets each neuron shift its threshold, which is especially important for XOR, where the input `[0, 0]` must produce 0.
 
-A critical serialization requirement: we want to save trained networks to disk so they can be loaded and used later without retraining. But we should only serialize what a trained network needs — its sizes, weights, and biases. The training data is transient state that does not belong in the saved model. The `#[serde(skip)]` attribute handles this:
+A critical serialization requirement: we want to save trained networks to disk so they can be loaded and used later without retraining. We serialize the sizes, weights, biases, and learning rate. The training data is transient state that does not belong in the saved model. The `#[serde(skip)]` attribute handles this:
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -70,9 +70,9 @@ pub struct NeuralNetwork {
 The `#[serde(skip)]` attribute instructs `serde` to:
 
 1. **Skip the field when serializing** — it will not appear in the JSON output.
-2. **Initialize the field with `Default::default()` when deserializing** — a `Vec<f64>` will be initialized as an empty vector.
+2. **Initialize the field with `Default::default()` when deserializing** — the training-example `Vec<(Vec<f64>, Vec<f64>)>` becomes empty and `current_example` becomes `0`.
 
-The result is a clean separation between the network's *persistent state* (dimensions, weights, and biases, which are serialized) and its *working state* (training examples and the position in them, which are ephemeral). The JSON representation of a trained network contains exactly what is needed to reconstruct it for inference — nothing more.
+The result is a clean separation between the network's serialized state (dimensions, weights, biases, and learning rate) and its working state (training examples and the position in them, which are ephemeral). The JSON representation reconstructs the trained network for inference or further training; it omits only the examples and the cursor into them.
 
 Training examples are stored as a `Vec` of `(inputs, expected_outputs)` tuples, so an input can never get out of step with its expected output. The weight matrices `w1` and `w2` use `Vec<Vec<f64>>` — a vector of vectors, representing a 2D matrix in row-major form. `w1[i][h]` is the weight from input neuron `i` to hidden neuron `h`. `w2[h][o]` is the weight from hidden neuron `h` to output neuron `o`. This representation is not as memory-efficient as a flat array with manual indexing, but it is clear and idiomatic for a pedagogical implementation.
 
@@ -81,7 +81,7 @@ Training examples are stored as a `Vec` of `(inputs, expected_outputs)` tuples, 
 
 ### Initialization
 
-Weights and biases are initialized randomly in the interval `[-0.5, 0.5]`$. Random initialization is essential — if all weights started at zero, every neuron in the hidden layer would compute the same value and receive the same gradient update, and the network would never learn any useful internal representations. The random asymmetry lets different neurons specialize for different features:
+Weights and biases are initialized randomly in the interval `[-0.5, 0.5]`$. Random initialization is essential — if all weights and biases started identically, every neuron in the hidden layer would compute the same value and receive the same gradient update, and the network would never learn any useful internal representations. The random asymmetry lets different neurons specialize for different features:
 
 ```rust
 impl NeuralNetwork {
@@ -307,20 +307,27 @@ fn main() {
 
     println!("Training XOR (2 inputs, 12 hidden, 1 output)...");
 
+    let inputs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let expected = [0.0, 1.0, 1.0, 0.0];
+
     // Each `train()` call uses one example; 4 calls = 1 epoch over the data.
     for epoch in 1..=10000 {
-        let mut epoch_error = 0.0;
         for _ in 0..4 {
-            epoch_error += nn.train();
+            nn.train();
         }
         if epoch % 2000 == 0 {
+            // Measure every example with the weights as they stand after
+            // this epoch's four updates.
+            let epoch_error: f64 = inputs
+                .iter()
+                .zip(expected.iter())
+                .map(|(input, target)| (nn.recall(input)[0] - target).abs())
+                .sum();
             println!("  Epoch {epoch:>5}: total error = {epoch_error:.4}");
         }
     }
 
     println!("\nResults:");
-    let inputs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-    let expected = [0.0, 1.0, 1.0, 0.0];
     for (inp, exp) in inputs.iter().zip(expected.iter()) {
         let out = nn.recall(inp)[0];
         println!(
@@ -374,21 +381,21 @@ fn main() {
 Run it using Cargo:
 
 ```bash
-$ cargo run --example example -p neural
+$ cargo run --example neural-example -p neural
 === XOR Neural Network ===
 
 Training XOR (2 inputs, 12 hidden, 1 output)...
-  Epoch  2000: total error = 0.1237
-  Epoch  4000: total error = 0.0759
-  Epoch  6000: total error = 0.0588
-  Epoch  8000: total error = 0.0495
-  Epoch 10000: total error = 0.0434
+  Epoch  2000: total error = 0.1562
+  Epoch  4000: total error = 0.0851
+  Epoch  6000: total error = 0.0634
+  Epoch  8000: total error = 0.0521
+  Epoch 10000: total error = 0.0451
 
 Results:
   0 XOR 0 = 0.008 (expected 0)
-  1 XOR 0 = 0.988 (expected 1)
-  0 XOR 1 = 0.991 (expected 1)
-  1 XOR 1 = 0.014 (expected 0)
+  1 XOR 0 = 0.989 (expected 1)
+  0 XOR 1 = 0.989 (expected 1)
+  1 XOR 1 = 0.015 (expected 0)
 
 === AND Gate ===
 
@@ -397,18 +404,18 @@ Training AND gate...
 Results:
   0 AND 0 = 0.000 (expected 0)
   1 AND 0 = 0.009 (expected 0)
-  0 AND 1 = 0.009 (expected 0)
+  0 AND 1 = 0.010 (expected 0)
   1 AND 1 = 0.986 (expected 1)
 
 === JSON Serialization ===
 
-Serialized network (1113 bytes)
+Serialized network (1109 bytes)
 Loaded network: 1 AND 1 = 0.986 (should be ~1.0)
 
 All examples completed successfully!
 ```
 
-The network achieves near-perfect XOR outputs: inputs that should produce 1 produce about 0.99, and inputs that should produce 0 produce about 0.01. (Exact numbers vary from run to run because the weights start random.) The total error per epoch steadily decreasing confirms that gradient descent is working. The AND gate, which is linearly separable, is learned even more easily, and the final lines show that a network saved with `to_json` and reloaded with `from_json` gives the same answers. Why 12 hidden neurons? XOR needs only two in principle, but extra hidden neurons make training far less sensitive to unlucky random starting weights.
+The network achieves near-perfect XOR outputs: inputs that should produce 1 produce about 0.99, and inputs that should produce 0 produce about 0.01. (Exact numbers vary from run to run because the weights start random.) The printed epoch error, now measured after each epoch's four updates, decreases as the weights improve. The AND gate, which is linearly separable, is learned even more easily, and the final lines show that a network saved with `to_json` and reloaded with `from_json` gives the same answers. Why 12 hidden neurons? XOR needs only two in principle, but extra hidden neurons make training far less sensitive to unlucky random starting weights.
 
 
 ## Wrap-up

@@ -22,7 +22,6 @@ The **webkit-rust** crate compiles only on macOS. It uses a custom `build.rs` sc
 name = "webkit-rust"
 version = "0.1.0"
 edition = "2021"
-links = "webkit_rust"
 
 [dependencies]
 libc = "0.2"
@@ -117,7 +116,7 @@ pub struct WebKitApp {
 
 ### Rust Concept: `Drop` Trait and RAII
 
-`WebKitAppInner` implements the `Drop` trait. When a `WebKitApp` variable falls out of scope, Rust automatically runs the `drop` method. This calls our native C function `wkrst_destroy(self.handle)` to deallocate the Objective-C window and WebKit view resources. This design pattern (Resource Acquisition Is Initialization, or RAII) prevents memory leaks and pointer corruption without requiring manual cleanup calls.
+`WebKitAppInner` implements the `Drop` trait. When a `WebKitApp` variable falls out of scope, Rust automatically runs the `drop` method. This calls our native C function `wkrst_destroy(self.handle)`. That function runs on the main thread, disconnects the bridge handler and callback, stops loading, closes the window, and clears the retained Objective-C fields before freeing the C wrapper. The explicit cleanup matters: `free()` alone does not release Objective-C objects stored in a C struct. This is the Resource Acquisition Is Initialization (RAII) pattern applied carefully at an FFI boundary, rather than an automatic consequence of calling `free`.
 
 
 ## Bidirectional JSON Bridge
@@ -562,7 +561,7 @@ This example shows how multiple bridge handlers can cooperate to build a functio
 The **webkit-rust** crate demonstrates the most advanced Rust patterns in this book:
 
 - **Unsafe FFI boundaries** — calling Objective-C via `extern "C"` declarations that the Rust type system cannot verify, wrapped in a safe public API that it can.
-- **RAII and `Drop`** — the `Drop` trait guarantees that every native window created is destroyed when the `WebKitApp` goes out of scope, eliminating the entire class of resource-leak bugs that plague manual cleanup in C.
+- **RAII and `Drop`** — the `Drop` trait guarantees that the teardown path runs when the `WebKitApp` goes out of scope. The native function must explicitly disconnect callbacks and release the retained Objective-C fields; calling `free()` on the C wrapper alone would leak them.
 - **`catch_unwind` for FFI safety** — preventing a Rust panic from propagating across a C ABI boundary, where it would be undefined behavior.
 - **`Box<dyn Fn(Value) -> Value>`** — storing heterogeneous closures as trait objects in a `HashMap`, enabling an open-ended set of named command handlers.
 

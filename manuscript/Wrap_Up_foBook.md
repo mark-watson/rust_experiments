@@ -4,7 +4,7 @@ We have covered a lot of ground — from stripping punctuation off raw strings t
 
 ## What We Built
 
-Each crate in the workspace is a self-contained module that you can import into your own projects today:
+The packages covered in this book are listed below. The 14 library crates can be imported into your own projects today; **knowledge-base-navigator** is a standalone binary.
 
 | Crate | What It Does |
 |-------|-------------|
@@ -14,7 +14,7 @@ Each crate in the workspace is a self-contained module that you can import into 
 | **entities** | Dictionary-based named entity recognition with sliding window matching |
 | **categorize** | Keyword-weighted text categorization and Luhn-style extractive summarization |
 | **mazesearch** | BFS and DFS graph search using the `GraphSearch` trait and `VecDeque` |
-| **graphsearch** | Generic weighted graph search: BFS, DFS, A\*, and Dijkstra |
+| **graphsearch** | Generic weighted graph search: BFS, DFS, and A\* (a zero heuristic makes A\* behave like Dijkstra) |
 | **genetic** | Genetic algorithm framework with rank selection, elitism, and `Fn` closure fitness functions |
 | **neural** | Backpropagation neural network with `serde` serialization for trained weight persistence |
 | **Probability** | Bayesian inference with updatable priors, correlation coefficients, and frequentist z-tests |
@@ -24,7 +24,7 @@ Each crate in the workspace is a self-contained module that you can import into 
 | **knowledge-base-navigator** | Two-stage Gemini API pipeline for entity extraction and encyclopedic retrieval |
 | **webkit-rust** | Native macOS desktop app framework using WebKit, Cocoa FFI, and a JSON bridge |
 
-These crates form a reusable toolkit whose real power emerges when you combine them. Here are three ideas for what you could build this afternoon:
+These crates form a reusable toolkit whose real power emerges when you combine them. The workspace also contains three additional crates not covered in this edition: `openaiclient`, `lightpanda`, and `microgpt`. Here are three ideas for what you could build this afternoon:
 
 **An intelligent document digest**: pipe a folder of news articles through `texttoken` and `entities` to extract all people, companies, and countries mentioned. Use `categorize` to assign each article a topic. Then ask `ollamaclient` to write a two-sentence synthesis of the day's most important developments in each category, naming the specific entities involved. The result is a private, local, customizable news briefing that respects your reading priorities and costs nothing per query.
 
@@ -60,9 +60,9 @@ This book deliberately covers a wide range of techniques. Here are the direction
 
 **If you want to do serious machine learning**: The `neural` crate implements the fundamental algorithm, but production deep learning in Rust belongs to [candle](https://github.com/huggingface/candle) from Hugging Face. Candle provides GPU-accelerated tensor operations, pre-trained models, and the same API discipline we practiced here — strong typing, `Result`-based error handling, and zero-cost abstractions. The Rust ML ecosystem is young but growing fast.
 
-**If you want to build AI services**: Wrap your crates in an [Axum](https://github.com/tokio-rs/axum) web server to expose them as REST APIs. Axum is async, ergonomic, and type-safe — your `SparqlError` and `OllamaError` types translate naturally to HTTP status codes. Add a `tokio` runtime to `ollamaclient` and `sparqlclient` to handle concurrent requests without blocking. The jump from command-line tools to production services is smaller than it looks.
+**If you want to build AI services**: Wrap your crates in an [Axum](https://github.com/tokio-rs/axum) web server to expose them as REST APIs. Axum is async, ergonomic, and type-safe — your `SparqlError` and `OllamaError` types translate naturally to HTTP status codes. To handle concurrent requests without blocking, switch `ollamaclient` and `sparqlclient` from `reqwest::blocking` to the async `reqwest::Client` and add a `tokio` runtime. Merely adding a runtime around the existing blocking clients is not enough. The jump from command-line tools to production services is smaller than it looks.
 
-**If you want to go deeper with LLMs**: The `ollamaclient` crate covers basic completions. Ollama also supports streaming responses, embedding generation, and tool/function calling. Embedding generation is particularly important for Retrieval-Augmented Generation (RAG) — storing document embeddings in a vector database and retrieving the most semantically similar documents before sending a query to the LLM. See my book [Ollama in Action](https://leanpub.com/ollama-in-action) for comprehensive coverage of all these patterns in Rust and Python.
+**If you want to go deeper with LLMs**: The `ollamaclient` crate covers basic completions. Ollama also supports streaming responses, embedding generation, and tool/function calling. Embedding generation is particularly important for Retrieval-Augmented Generation (RAG) — storing document embeddings in a vector database and retrieving the most semantically similar documents before sending a query to the LLM. See my book [Ollama in Action](https://leanpub.com/ollama) for comprehensive coverage of all these patterns in Rust and Python.
 
 **If you want to explore neural-symbolic AI**: The `symbolic-math` and `neural` crates represent the two poles of an exciting research direction. Neural networks perceive and generalize; symbolic systems reason and verify. Modern work like AlphaCode, AlphaProof, and various theorem-proving systems combines both: a neural backbone generates candidate solutions, a symbolic verifier checks them for correctness, and the cycle repeats. Building even simple hybrid systems — where the LLM generates a candidate answer and a symbolic rule system validates it — is within reach with the tools in this book.
 

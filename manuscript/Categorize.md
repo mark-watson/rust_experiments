@@ -152,7 +152,7 @@ scores.sort_by(|a, b| b.score.total_cmp(&a.score));
 
 Note `b.total_cmp(a)` (reversed) to sort descending — highest scores first.
 
-`Vec::retain(predicate)` filters the vector in-place, keeping only elements for which the predicate returns `true`. Unlike collecting into a new `Vec`, `retain` does not allocate — it shifts elements down within the existing allocation. The threshold `top.score / 2.0` ensures we keep categories within a factor of two of the best match, filtering out topics that appeared incidentally (a single passing mention) but did not dominate the document.
+`Vec::retain(predicate)` filters the vector in-place, keeping only elements for which the predicate returns `true`. Unlike collecting into a new `Vec`, `retain` does not allocate — it shifts elements down within the existing allocation. The threshold `top.score / 2.0` keeps categories within a factor of two of the best match. It is a relative cutoff, not a guarantee that a single passing mention will disappear: a high-weight keyword from one mention can still put a second category above the cutoff.
 
 
 ## Extractive Summarization Algorithm
@@ -283,7 +283,7 @@ fn join_words(words: &[String]) -> String {
 
 Several design choices here are worth noting:
 
-The weight map multiplies keyword weights by `cs.score * 0.01` — scaling the weights by the category score means that words from more strongly matched categories contribute more to sentence scoring. A document that scores 5000 for "economy" and 200 for "technology" will have its economic keywords weighted 25x more heavily in sentence selection.
+The weight map multiplies keyword weights by `cs.score * 0.01` — scaling the weights by the category score means that words from more strongly matched categories contribute more to sentence scoring. A document that scores 5000 for "economy" and 3000 for "technology" (both above the 2500 cutoff) gets category weights of 50 and 30 respectively, so its economic keywords count more heavily in sentence selection.
 
 The sentence length filter (`len > 4 && len < 30`) excludes very short fragments that are unlikely to convey complete ideas, and very long run-on sentences that tend to score well simply by containing many words. The threshold `sentence_score > 0.4` prevents low-density sentences from appearing in the summary even if nothing better is available.
 
@@ -361,7 +361,7 @@ fn main() {
 Run it using Cargo:
 
 ```bash
-$ cargo run --example example -p categorize
+$ cargo run --example categorize-example -p categorize
 === Categorization ===
 
 Text: "The stock market crashed and the economy is in recession with rising debt"
@@ -399,7 +399,7 @@ The sentence "The weather is nice today" is correctly omitted — it contains no
 
 ## Wrap-up
 
-You have now seen every stage of a classic NLP pipeline: raw text → tokens → POS tags → entities → category scores → summary sentences. Each stage lives in its own small crate that you can use on its own or chain with the others, all written in pure safe Rust with no external dependencies and no runtime file I/O.
+You have now seen every stage of a classic NLP pipeline: raw text → tokens → POS tags → entities → category scores → summary sentences. Each stage lives in its own small crate and can be used on its own. The examples keep the crates independent, but their input and output types are compatible enough to connect with small adapters in your own pipeline. All five crates are written in safe Rust with no external dependencies and no runtime file I/O.
 
 This architecture is not just a teaching exercise. The same keyword-weight categorization approach powers production document triage systems that process millions of documents per day. The same extractive summarization logic appears in search result snippets, email digest generators, and legal document reviewers. The ability to inspect and modify the keyword tables gives operators fine-grained control that neural systems simply cannot match.
 

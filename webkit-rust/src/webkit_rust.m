@@ -216,6 +216,8 @@ wkrst_app_t wkrst_create(const char* title, int width, int height) {
                   styleMask:styleMask
                     backing:NSBackingStoreBuffered
                       defer:NO];
+    /* The Rust wrapper owns the window and releases it in wkrst_destroy. */
+    [app->window setReleasedWhenClosed:NO];
     [app->window setTitle:app->title];
     [app->window center];
     [app->window setContentView:app->webview];
@@ -266,7 +268,38 @@ void wkrst_quit(wkrst_app_t handle) {
 void wkrst_destroy(wkrst_app_t handle) {
     if (!handle) return;
     wkrst_app_internal *app = (wkrst_app_internal*)handle;
-    /* ARC handles Objective-C object cleanup */
+
+    @autoreleasepool {
+        void (^cleanup)(void) = ^{
+            /* Stop callbacks before releasing the objects that can invoke them. */
+            app->bridge_callback = NULL;
+            app->bridge_userdata = NULL;
+
+            [app->content_controller removeScriptMessageHandlerForName:@"wkrst_bridge"];
+            [app->content_controller removeAllUserScripts];
+            [app->webview stopLoading];
+            [app->webview setNavigationDelegate:nil];
+
+            [app->window orderOut:nil];
+            [app->window close];
+
+            /* These fields are strong under ARC. Assigning nil releases them. */
+            app->window = nil;
+            app->webview = nil;
+            app->content_controller = nil;
+            app->pending_html = nil;
+            app->pending_url = nil;
+            app->pending_file = nil;
+            app->title = nil;
+        };
+
+        if ([NSThread isMainThread]) {
+            cleanup();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), cleanup);
+        }
+    }
+
     free(app);
 }
 

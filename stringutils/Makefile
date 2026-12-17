@@ -6,7 +6,7 @@ check:
 	cargo fmt -p stringutils -- --check
 
 run:
-	cargo run -p stringutils --example example
+	cargo run -p stringutils --example stringutils-example
 
 test:
 	cargo test -p stringutils

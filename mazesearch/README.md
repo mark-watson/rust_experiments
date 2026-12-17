@@ -63,7 +63,7 @@ println!("DFS path: {:?}", path);
 Run the full example:
 
 ```bash
-cargo run --example example
+cargo run --example mazesearch-example
 ```
 
 ## Source

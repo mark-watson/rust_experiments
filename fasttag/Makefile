@@ -6,7 +6,7 @@ check:
 	cargo fmt -p fasttag -- --check
 
 run:
-	cargo run -p fasttag --example example
+	cargo run -p fasttag --example fasttag-example
 
 test:
 	cargo test -p fasttag

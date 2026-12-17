@@ -6,11 +6,11 @@ Text tokenizer for NLP processing, ported from Common Lisp `myutils:tokenize-str
 
 | Concept | Where |
 |---------|-------|
-| Iterators & combinators | `.chars()`, `.filter()`, `.collect()`, `.any()` |
+| Character iteration | A `for` loop over `.chars()` in `TokenizerBuilder::tokenize` |
 | `Vec<String>` | Dynamic arrays of owned strings |
 | Builder pattern | `TokenizerBuilder` with method chaining |
-| `char` methods | `.is_alphanumeric()`, Unicode-aware character handling |
-| Closures | Used with iterator methods throughout |
+| `char` comparisons | Explicit delimiter and discard sets of `char` values |
+| Builder configuration | `.delimiters()` and `.discard()` copy caller-provided slices |
 | `impl Default` | Default trait implementation for builder |
 
 ## API
@@ -47,7 +47,7 @@ let tokens = TokenizerBuilder::new()
 Run the full example:
 
 ```bash
-cargo run --example example
+cargo run --example texttoken-example
 ```
 
 ## Source

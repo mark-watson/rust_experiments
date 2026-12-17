@@ -2,7 +2,7 @@
 
 Every text-processing and AI application begins with the same unglamorous task: cleaning up raw strings. URLs from a web crawler, lines from a log file, entity names scraped from Wikipedia — all of them arrive with irregular capitalization, embedded punctuation, protocol prefixes, and other noise that must be stripped before any meaningful analysis can begin. In Common Lisp, these helpers live in a `myutils` library that has accompanied the author's AI projects for decades. Here we port them to Rust and use them as our first encounter with the language's distinct approach to string representation.
 
-Building this foundation first is deliberate: every later chapter in this book — tokenization, part-of-speech tagging, entity recognition, SPARQL queries — calls functions from or follows patterns established here.
+Building this foundation first is deliberate: later chapters on tokenization, part-of-speech tagging, entity recognition, and SPARQL queries follow the same patterns for borrowing, owned strings, and explicit error handling.
 
 The source code for this chapter is in the **stringutils** crate.
 
@@ -105,11 +105,11 @@ pub enum Result<T, E> {
 }
 ```
 
-`io::Result<String>` is shorthand for `Result<String, std::io::Error>`. The caller cannot access the inner `String` without explicitly handling the `Err` case — the compiler will reject code that silently discards a potential error. This forces robust error handling at compile time rather than discovering missing error paths in production.
+`io::Result<String>` is shorthand for `Result<String, std::io::Error>`. The caller cannot reach the inner `String` without deciding how to handle the `Err` case. Ignoring a `Result` produces a compiler warning because the type is `#[must_use]`; callers can still choose to handle the error or explicitly unwrap it.
 
 ### 3. Converting URIs to Safe Identifiers
 
-When processing data from knowledge graphs or web scrapers, we often encounter raw URIs like `https://en.wikipedia.org/wiki/Rust_(programming_language)`. Before using such a URI as a node name in a graph or a key in a map, we need to sanitize it into a string that contains only safe identifier characters. This function is used extensively in the SPARQL and entity-recognition chapters later in the book:
+When processing data from knowledge graphs or web scrapers, we often encounter raw URIs like `https://en.wikipedia.org/wiki/Rust_(programming_language)`. Before using such a URI as a node name in a graph or a key in a map, we need to sanitize it into a string that contains only safe identifier characters. The SPARQL and entity-recognition chapters handle related data, although each crate remains independent and this function is not imported there:
 
 ```rust
 /// Convert a URI to a safe node name by stripping protocol prefixes
@@ -236,7 +236,8 @@ fn main() {
 
     // === file_to_string ===
     println!("\n=== file_to_string ===");
-    match file_to_string("Cargo.toml") {
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    match file_to_string(manifest) {
         Ok(content) => {
             let first_line = content.lines().next().unwrap_or("");
             println!("First line of Cargo.toml: {first_line}");
@@ -251,7 +252,7 @@ fn main() {
 Run it using Cargo:
 
 ```bash
-$ cargo run --example example -p stringutils
+$ cargo run --example stringutils-example -p stringutils
 === replace_all ===
 replace_all: greetings world, greetings Rust
 
@@ -316,7 +317,7 @@ cargo test -p stringutils
 
 ## Wrap-up
 
-This might look like a humble set of utilities, but consider what you have just done: you have built the foundational layer of a complete NLP pipeline in a language that eliminates entire classes of bugs at compile time. The `trim_punctuation` function will work correctly on every Unicode script — Arabic, Chinese, emoji — without you writing a single special case, because `.is_alphanumeric()` is Unicode-aware. The `file_to_string` wrapper makes it impossible to use a file's contents without acknowledging that the file might not exist. The `node_name_from_uri` function will safely canonicalize URIs from knowledge graphs we have not even queried yet.
+This might look like a humble set of utilities, but consider what you have just done: you have built reusable text-cleaning functions in a language that catches many mistakes at compile time. The `trim_punctuation` function preserves letters and digits from every Unicode script — Arabic and Chinese among them — because `.is_alphanumeric()` is Unicode-aware; leading and trailing symbols such as emoji are trimmed. The `file_to_string` wrapper makes a possible I/O failure explicit in its return type. The `node_name_from_uri` function will safely canonicalize URIs from knowledge graphs we have not even queried yet.
 
 Each crate in this book is self-contained, so later chapters do not import these functions directly, but the same techniques (borrowing `&str` parameters, returning owned `String`s, Unicode-safe character handling with `.chars()` and `trim_matches`) reappear in the tokenizer, the entity recognizer, and the SPARQL client. They embody a design philosophy you will see throughout Rust AI code: state the invariants clearly, enforce them at the type level, and let the compiler check your work so you can focus on building the interesting parts.
 

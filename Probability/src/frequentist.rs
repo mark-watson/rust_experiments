@@ -52,20 +52,115 @@ pub fn phi_approx(z: f64) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Chi-squared CDF approximation (Wilson–Hilferty, 1931)
+// Chi-squared CDF via the regularized incomplete gamma function
 // ---------------------------------------------------------------------------
 
-/// Approximate the chi-squared CDF P(X ≤ x) with `df` degrees of freedom,
-/// using the Wilson–Hilferty normal approximation.
+// Lanczos approximation for ln(Γ(x)), for x > 0.
+fn ln_gamma(x: f64) -> f64 {
+    const COEFFICIENTS: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+
+    let x = x - 1.0;
+    let mut series = COEFFICIENTS[0];
+    for (i, coefficient) in COEFFICIENTS.iter().enumerate().skip(1) {
+        series += coefficient / (x + i as f64);
+    }
+    let t = x + 7.5;
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + series.ln()
+}
+
+fn gamma_p_series(a: f64, x: f64) -> f64 {
+    let mut a_plus_n = a;
+    let mut sum = 1.0 / a;
+    let mut term = sum;
+    for _ in 0..1000 {
+        a_plus_n += 1.0;
+        term *= x / a_plus_n;
+        sum += term;
+        if term.abs() <= sum.abs() * 1e-15 {
+            break;
+        }
+    }
+    (sum * (-x + a * x.ln() - ln_gamma(a)).exp()).clamp(0.0, 1.0)
+}
+
+fn gamma_q_continued_fraction(a: f64, x: f64) -> f64 {
+    const TINY: f64 = 1e-300;
+    const EPSILON: f64 = 1e-15;
+
+    let mut b = x + 1.0 - a;
+    let mut c = 1.0 / TINY;
+    let mut d = 1.0 / b;
+    let mut h = d;
+    for i in 1..1000 {
+        let i = i as f64;
+        let coefficient = -i * (i - a);
+        b += 2.0;
+        d = coefficient * d + b;
+        if d.abs() < TINY {
+            d = TINY;
+        }
+        c = b + coefficient / c;
+        if c.abs() < TINY {
+            c = TINY;
+        }
+        d = 1.0 / d;
+        let delta = d * c;
+        h *= delta;
+        if (delta - 1.0).abs() < EPSILON {
+            break;
+        }
+    }
+    ((-x + a * x.ln() - ln_gamma(a)).exp() * h).clamp(0.0, 1.0)
+}
+
+fn regularized_gamma_p(a: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        0.0
+    } else if x.is_infinite() {
+        1.0
+    } else if x < a + 1.0 {
+        gamma_p_series(a, x)
+    } else {
+        1.0 - gamma_q_continued_fraction(a, x)
+    }
+}
+
+fn regularized_gamma_q(a: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        1.0
+    } else if x.is_infinite() {
+        0.0
+    } else if x < a + 1.0 {
+        1.0 - gamma_p_series(a, x)
+    } else {
+        gamma_q_continued_fraction(a, x)
+    }
+}
+
+/// Chi-squared CDF P(X ≤ x) with `df` degrees of freedom.
 pub fn chi_squared_cdf(x: f64, df: usize) -> f64 {
     assert!(df > 0, "degrees of freedom must be positive");
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let k = df as f64;
-    let term = 2.0 / (9.0 * k);
-    let z = ((x / k).powf(1.0 / 3.0) - (1.0 - term)) / term.sqrt();
-    phi_approx(z)
+    regularized_gamma_p(df as f64 / 2.0, x / 2.0)
+}
+
+/// Upper chi-squared tail probability P(X > x) with `df` degrees of freedom.
+///
+/// This is the survival function used for p-values. Computing the upper tail
+/// directly avoids the cancellation that `1.0 - chi_squared_cdf(x, df)`
+/// suffers when the p-value is very small.
+pub fn chi_squared_sf(x: f64, df: usize) -> f64 {
+    assert!(df > 0, "degrees of freedom must be positive");
+    regularized_gamma_q(df as f64 / 2.0, x / 2.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -186,20 +281,104 @@ pub fn chi_squared_test(observed: &[f64], expected: &[f64]) -> ChiSquaredResult 
         "need at least 2 categories, got {}",
         observed.len()
     );
+    assert!(
+        observed.iter().all(|o| o.is_finite() && *o >= 0.0),
+        "observed counts must be finite and non-negative"
+    );
+    assert!(
+        expected.iter().all(|e| e.is_finite() && *e > 0.0),
+        "expected counts must be finite and positive"
+    );
+    let observed_total: f64 = observed.iter().sum();
+    let expected_total: f64 = expected.iter().sum();
+    assert!(
+        (observed_total - expected_total).abs() <= 1e-9 * expected_total.max(1.0),
+        "observed and expected totals must match (got {observed_total} and {expected_total})"
+    );
 
     let chi2: f64 = observed
         .iter()
         .zip(expected.iter())
-        .map(|(o, e)| if *e == 0.0 { 0.0 } else { (o - e).powi(2) / e })
+        .map(|(o, e)| (o - e).powi(2) / e)
         .sum();
 
     let df = observed.len() - 1;
-    let p_value = (1.0 - chi_squared_cdf(chi2, df)).max(0.0);
+    let p_value = chi_squared_sf(chi2, df);
 
     ChiSquaredResult {
         chi_squared: chi2,
         df,
         p_value,
+    }
+}
+
+/// Pearson's chi-squared test of independence for an r-by-c contingency table.
+///
+/// Rows and columns must each contain at least two categories. The expected
+/// counts are calculated from the row and column totals, and the degrees of
+/// freedom are `(rows - 1) * (columns - 1)`.
+///
+/// # Panics
+///
+/// Panics if the table has fewer than two rows or columns, if rows have
+/// different lengths, if any cell is negative or non-finite, or if a row or
+/// column has a zero total.
+///
+/// # Example
+///
+/// ```rust
+/// use probability::frequentist::chi_squared_independence_test;
+///
+/// let table = [[10.0, 20.0], [30.0, 40.0]];
+/// let result = chi_squared_independence_test(&table);
+/// assert_eq!(result.df, 1);
+/// ```
+pub fn chi_squared_independence_test<R: AsRef<[f64]>>(rows_input: &[R]) -> ChiSquaredResult {
+    let table: Vec<&[f64]> = rows_input.iter().map(AsRef::as_ref).collect();
+    let rows = table.len();
+    assert!(rows >= 2, "a contingency table needs at least 2 rows");
+    let columns = table[0].len();
+    assert!(columns >= 2, "a contingency table needs at least 2 columns");
+    assert!(
+        table.iter().all(|row| row.len() == columns),
+        "all contingency-table rows must have the same length"
+    );
+    assert!(
+        table
+            .iter()
+            .flat_map(|row| row.iter())
+            .all(|cell| cell.is_finite() && *cell >= 0.0),
+        "contingency-table cells must be finite and non-negative"
+    );
+
+    let row_totals: Vec<f64> = table.iter().map(|row| row.iter().sum()).collect();
+    let column_totals: Vec<f64> = (0..columns)
+        .map(|column| table.iter().map(|row| row[column]).sum())
+        .collect();
+    let total: f64 = row_totals.iter().sum();
+    assert!(
+        total > 0.0,
+        "the contingency table must contain some counts"
+    );
+    assert!(
+        row_totals.iter().all(|total| *total > 0.0)
+            && column_totals.iter().all(|total| *total > 0.0),
+        "every contingency-table row and column must contain a positive total"
+    );
+
+    let mut chi2 = 0.0;
+    for row in 0..rows {
+        for column in 0..columns {
+            let expected = row_totals[row] * column_totals[column] / total;
+            chi2 += (table[row][column] - expected).powi(2) / expected;
+        }
+    }
+    let df = (rows - 1) * (columns - 1);
+
+    ChiSquaredResult {
+        chi_squared: chi2,
+        df,
+        p_value: chi_squared_sf(chi2, df),
     }
 }
 
@@ -393,8 +572,41 @@ mod tests {
 
     #[test]
     fn test_chi_squared_cdf() {
-        // χ²(3.841, df=1) ≈ 0.95
-        let cdf = chi_squared_cdf(3.841, 1);
-        assert!((cdf - 0.95).abs() < 0.02);
+        // The 0.95 quantile of χ² with df=1 is about 3.841458820694.
+        let cdf = chi_squared_cdf(3.841_458_820_694, 1);
+        assert!((cdf - 0.95).abs() < 1e-9);
+        assert!((cdf + chi_squared_sf(3.841_458_820_694, 1) - 1.0).abs() < 1e-12);
+
+        let fair = chi_squared_sf(0.8, 5);
+        assert!((fair - 0.977_033_343_756_926).abs() < 1e-12);
+        let loaded = chi_squared_sf(80.6, 5);
+        assert!((loaded - 6.285_154_914_798_17e-16).abs() / loaded < 1e-9);
+    }
+
+    #[test]
+    fn test_chi_squared_independence_2x2() {
+        let table = [[10.0, 20.0], [30.0, 40.0]];
+        let result = chi_squared_independence_test(&table);
+        assert_eq!(result.df, 1);
+        assert!(result.p_value > 0.05);
+    }
+
+    #[test]
+    #[should_panic(expected = "positive total")]
+    fn test_chi_squared_independence_zero_margin_rejected() {
+        let table = [[0.0, 0.0], [10.0, 20.0]];
+        chi_squared_independence_test(&table);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_chi_squared_zero_expected_rejected() {
+        chi_squared_test(&[1.0, 1.0], &[0.0, 2.0]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_chi_squared_mismatched_totals_rejected() {
+        chi_squared_test(&[10.0, 10.0], &[10.0, 20.0]);
     }
 }

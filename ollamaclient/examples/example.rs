@@ -4,6 +4,7 @@ fn main() {
     // Reads OLLAMA_HOST and OLLAMA_MODEL from the environment, with defaults.
     let client = OllamaClient::new();
     println!("Using model: {}\n", client.model);
+    let mut failures = 0usize;
 
     println!("=== With system prompt ===");
     match client.completions_with_system(
@@ -11,13 +12,19 @@ fn main() {
         "What is Rust?",
     ) {
         Ok(response) => println!("{response}\n"),
-        Err(e) => eprintln!("Error: {e}\n"),
+        Err(e) => {
+            eprintln!("Error: {e}\n");
+            failures += 1;
+        }
     }
 
     println!("=== Basic completion ===");
     match client.completions("What is the capital of France?") {
         Ok(response) => println!("{response}\n"),
-        Err(e) => eprintln!("Error: {e}\n"),
+        Err(e) => {
+            eprintln!("Error: {e}\n");
+            failures += 1;
+        }
     }
 
     println!("=== Summarize ===");
@@ -29,14 +36,25 @@ fn main() {
          and its ownership model guarantees memory safety and thread safety.",
     ) {
         Ok(response) => println!("{response}\n"),
-        Err(e) => eprintln!("Error: {e}\n"),
+        Err(e) => {
+            eprintln!("Error: {e}\n");
+            failures += 1;
+        }
     }
 
     println!("=== Answer question ===");
     match client.answer_question("What is 2+2?") {
         Ok(response) => println!("{response}\n"),
-        Err(e) => eprintln!("Error: {e}\n"),
+        Err(e) => {
+            eprintln!("Error: {e}\n");
+            failures += 1;
+        }
     }
 
-    println!("All examples completed successfully!");
+    if failures == 0 {
+        println!("All examples completed successfully!");
+    } else {
+        eprintln!("\n{failures} example request(s) failed.");
+        std::process::exit(1);
+    }
 }

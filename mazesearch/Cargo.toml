@@ -6,3 +6,7 @@ description = "Graph search algorithms: BFS and DFS"
 license = "Apache-2.0"
 
 [dependencies]
+
+[[example]]
+name = "mazesearch-example"
+path = "examples/example.rs"

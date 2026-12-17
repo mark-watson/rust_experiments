@@ -10,3 +10,7 @@ license = "Apache-2.0"
 [[bin]]
 name = "lightpanda-cli"
 path = "src/main.rs"
+
+[[example]]
+name = "lightpanda-example"
+path = "examples/example.rs"

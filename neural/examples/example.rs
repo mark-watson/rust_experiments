@@ -14,20 +14,27 @@ fn main() {
 
     println!("Training XOR (2 inputs, 12 hidden, 1 output)...");
 
+    let inputs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let expected = [0.0, 1.0, 1.0, 0.0];
+
     // Each `train()` call uses one example; 4 calls = 1 epoch over the data.
     for epoch in 1..=10000 {
-        let mut epoch_error = 0.0;
         for _ in 0..4 {
-            epoch_error += nn.train();
+            nn.train();
         }
         if epoch % 2000 == 0 {
+            // Measure every example with the weights as they stand after
+            // this epoch's four updates.
+            let epoch_error: f64 = inputs
+                .iter()
+                .zip(expected.iter())
+                .map(|(input, target)| (nn.recall(input)[0] - target).abs())
+                .sum();
             println!("  Epoch {epoch:>5}: total error = {epoch_error:.4}");
         }
     }
 
     println!("\nResults:");
-    let inputs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-    let expected = [0.0, 1.0, 1.0, 0.0];
     for (inp, exp) in inputs.iter().zip(expected.iter()) {
         let out = nn.recall(inp)[0];
         println!(

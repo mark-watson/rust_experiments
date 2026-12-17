@@ -114,7 +114,7 @@ The central challenge in NER is multi-word entities. "San Francisco" is one enti
 
 The standard solution is a **sliding window** that checks spans of words from the longest to the shortest. At each position, we try to match the longest window first — as long as the longest name in the dictionary, which is eight words. If a phrase matches, we record it and advance past all of its words. If not, we try the next shorter window, down to a single word. This greedy longest-match strategy avoids the most common errors in multi-word entity recognition: "New York City" is reported once, not also as "New York" and "York".
 
-Our entity dictionary is built once and stored in a `HashMap` that maps entity names (case-sensitive strings) to lists of entity types. A single name may appear in multiple dictionaries — "Apple" is both a company and a product. Alongside the map we store `max_words`, the length of the longest name, which tells the search how large a window to try.
+Our entity dictionary is built once and stored in a `HashMap` that maps entity names (case-sensitive strings) to lists of entity types. A single name may appear in multiple dictionaries — "Guatemala" is both a city and a country. Alongside the map we store `max_words`, the length of the longest name, which tells the search how large a window to try.
 
 Text from real documents has punctuation attached to words: "Japan." at the end of a sentence, "(Google)" in parentheses. To make those match the dictionary, we *normalize* both sides the same way, stripping non-alphanumeric characters from the start and end of every word. Interior punctuation such as the `&` in "AT&T" is kept. The `Entry` API populates the map efficiently:
 
@@ -353,7 +353,7 @@ fn main() {
 Run it using Cargo:
 
 ```bash
-$ cargo run --example example -p entities
+$ cargo run --example entities-example -p entities
 === Input ===
 "Bill Clinton visited Germany and France"
 

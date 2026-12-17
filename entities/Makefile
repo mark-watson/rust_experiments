@@ -6,7 +6,7 @@ check:
 	cargo fmt -p entities -- --check
 
 run:
-	cargo run -p entities --example example
+	cargo run -p entities --example entities-example
 
 test:
 	cargo test -p entities

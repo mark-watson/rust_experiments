@@ -340,15 +340,10 @@ mod tests {
     #[ignore] // Run with: cargo test -p ollamaclient -- --ignored
     fn test_live_completion() {
         let client = OllamaClient::new();
-        let result = client.completions("Say hello in one word.");
-        match result {
-            Ok(response) => {
-                println!("Ollama response: {response}");
-                assert!(!response.is_empty());
-            }
-            Err(e) => {
-                println!("Ollama not available: {e}");
-            }
-        }
+        let response = client
+            .completions("Say hello in one word.")
+            .expect("Ollama live test failed; is the server running and the model pulled?");
+        println!("Ollama response: {response}");
+        assert!(!response.is_empty());
     }
 }

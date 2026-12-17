@@ -64,7 +64,7 @@ println!("1 XOR 0 = {:.3}", result[0]); // ~1.0
 Run the full example:
 
 ```bash
-cargo run --example example
+cargo run --example neural-example
 ```
 
 ## Source

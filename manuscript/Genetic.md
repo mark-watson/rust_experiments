@@ -271,7 +271,7 @@ The crossover works in two phases, and the split is deliberate:
 
 Breeding everything before replacing anything means every parent comes from the current generation. If we wrote children into the population while still choosing parents, a later child could be bred from an earlier child of the same generation.
 
-Because `num_children` is capped at `pop_size - 1`, chromosome 0 is never replaced. This is **elitism**: the best chromosome from each generation always survives to the next, so the best fitness can never go down. With the default crossover fraction of 0.8 and a population of 30, each generation keeps the top 6 chromosomes and replaces the bottom 24 with children of (mostly) good parents.
+Because `num_children` is capped at `pop_size - 1`, chromosome 0 is never replaced. This is **elitism**: the best chromosome from each generation always survives to the next, so the best fitness can never go down. With the default crossover fraction of 0.8 and a population of 30, crossover keeps the top 6 chromosomes and replaces the bottom 24 with children of (mostly) good parents. Mutation and duplicate removal can still change ranks 1 through 29 before the next generation is sorted.
 
 `pick_parent` takes `rng: &mut impl Rng`: "a mutable reference to any type that implements the `Rng` trait". Passing the random number generator in, rather than creating a new one inside, is a common Rust pattern that also makes code easier to test with a seeded generator.
 
@@ -294,14 +294,23 @@ Because `num_children` is capped at `pop_size - 1`, chromosome 0 is never replac
         }
     }
 
-    /// Keep the population diverse: if a chromosome is identical to one
-    /// earlier in the list, flip one of its genes.
+    /// Try to keep the population diverse by flipping a gene whenever a
+    /// chromosome duplicates an earlier one.
+    ///
+    /// A chromosome gets at most `num_genes` attempts. Very small gene spaces
+    /// may not contain enough unique bit strings to remove every duplicate.
     fn remove_duplicates(&mut self) {
         let mut rng = rand::rng();
+        self.remove_duplicates_with_rng(&mut rng);
+    }
+
+    fn remove_duplicates_with_rng(&mut self, rng: &mut impl Rng) {
         // Index 0 (the best) is always kept as-is; later copies are changed.
         for i in 1..self.chromosomes.len() {
-            let is_duplicate = self.chromosomes[..i].contains(&self.chromosomes[i]);
-            if is_duplicate {
+            for _ in 0..self.num_genes {
+                if !self.chromosomes[..i].contains(&self.chromosomes[i]) {
+                    break;
+                }
                 let g = rng.random_range(0..self.num_genes);
                 self.chromosomes[i].flip(g);
             }
@@ -312,7 +321,7 @@ Because `num_children` is capped at `pop_size - 1`, chromosome 0 is never replac
 
 `mutation_fraction = 0.01` means that 1% of the population (but at least one chromosome) gets one random gene flipped each generation. Mutation introduces random variation that crossover alone cannot provide. Without mutation, the population can converge to a local optimum where all chromosomes carry the same alleles at every gene position — there is no way to escape without random perturbation.
 
-`remove_duplicates` detects identical chromosomes (using the custom `PartialEq` that compares genes) and flips a random gene in each later copy. `self.chromosomes[..i].contains(&self.chromosomes[i])` reads as "does any chromosome before position `i` equal the one at `i`?" Starting the loop at 1 leaves the best chromosome untouched; only its duplicates are changed. This keeps the population diverse instead of letting it fill up with copies of one good solution.
+`remove_duplicates` detects identical chromosomes (using the custom `PartialEq` that compares genes) and flips a random gene in each later copy. It retries up to `num_genes` times per chromosome, because one flip can create a different duplicate. `self.chromosomes[..i].contains(&self.chromosomes[i])` reads as "does any chromosome before position `i` equal the one at `i`?" Starting the loop at 1 leaves the best chromosome untouched; only its duplicates are changed. This is a best-effort diversity measure: a gene space with fewer than `population` distinct chromosomes cannot be made unique.
 
 
 ## Running the Example
@@ -346,7 +355,9 @@ fn main() {
                 ga.average_fitness()
             );
         }
-        ga.evolve();
+        if gen < 100 {
+            ga.evolve();
+        }
     }
 
     println!("\nFinal best fitness: {:.0} / 20", ga.best_fitness());
@@ -386,7 +397,7 @@ fn main() {
 Run it using Cargo:
 
 ```bash
-$ cargo run --example example -p genetic
+$ cargo run --example genetic-example -p genetic
 === OneMax Problem (20 bits, population 30) ===
 
 Generation  Best    Average

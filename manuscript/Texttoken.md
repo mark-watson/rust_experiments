@@ -160,7 +160,7 @@ Note the parameter types in `push_token`: `tokens: &mut Vec<String>` is a *mutab
 
 The loop `for ch in input.chars()` is the correct way to iterate over a Rust string character by character. In Rust, a `&str` is a slice of raw UTF-8 bytes. An emoji like `🦀` occupies four bytes; a Chinese character occupies three. Indexing by byte offset without decoding would produce garbled output for non-ASCII input.
 
-The `.chars()` iterator decodes each UTF-8 sequence on the fly and yields Unicode scalar values (`char`). This means our tokenizer handles multilingual text — `café`, `Ångström`, `東京` — without any special-case logic, because `.is_alphanumeric()` and character comparison work correctly for all Unicode code points.
+The `.chars()` iterator decodes each UTF-8 sequence on the fly and yields Unicode scalar values (`char`). This means our tokenizer preserves multilingual text — `café`, `Ångström`, `東京` — without any special-case logic: delimiter membership is checked on decoded characters, not bytes. The default delimiter set is limited to ASCII punctuation and whitespace. Non-ASCII punctuation is preserved inside a token unless you add it to the configured delimiter set.
 
 The delimiter and discard sets are stored as `Vec<char>` and checked with `.contains(&ch)`. A linear scan sounds slow, but with fewer than twenty characters in each set it is as fast as a `HashSet` lookup and simpler to read.
 
@@ -187,7 +187,7 @@ pub fn tokenize(input: &str) -> Vec<String> {
     TokenizerBuilder::new().tokenize(input)
 }
 
-/// Tokenize a string but keep URI-safe delimiters (don't split on `/`, `?`, `=`).
+/// Tokenize a string but keep URI-safe delimiters (don't split on `/`, `?`, or `:`).
 ///
 /// Useful when the input may contain URLs that should not be broken apart.
 ///
@@ -216,7 +216,7 @@ pub fn words_from_string(input: &str) -> Vec<String> {
 }
 ```
 
-The `tokenize_keep_uri` function deserves explanation. The default delimiter set includes `/`, `.`, `?`, and `=` — characters that commonly appear at word boundaries in prose but are structural parts of a URL. When processing web pages, news articles, or technical documentation, standard tokenization shreds URLs into meaningless fragments. `tokenize_keep_uri` shrinks the delimiter set to only whitespace, commas, semicolons, and parentheses, so a URL like `https://example.com/path?q=rust` passes through as a single token and can be matched against known domains or stored as a semantic unit. Sentence punctuation such as `.` and `?` is in its discard set, so it is still trimmed from the *ends* of tokens (`today.` becomes `today`) while the `.` and `?` inside the URL are kept.
+The `tokenize_keep_uri` function deserves explanation. The default delimiter set includes `/`, `.`, `?`, and `:` — characters that commonly appear at word boundaries in prose but are structural parts of a URL. When processing web pages, news articles, or technical documentation, standard tokenization shreds URLs into meaningless fragments. `tokenize_keep_uri` shrinks the delimiter set to only whitespace, commas, semicolons, and parentheses, so a URL like `https://example.com/path?q=rust` passes through as a single token and can be matched against known domains or stored as a semantic unit. Sentence punctuation such as `.` and `?` is in its discard set, so it is still trimmed from the *ends* of tokens (`today.` becomes `today`) while the `.` and `?` inside the URL are kept.
 
 This distinction matters in real applications. A document classifier trained on news articles will receive far more accurate URL signals if URLs are kept intact. A knowledge base navigator (like the one built later in this book) benefits from keeping entity URLs whole so they can be displayed and linked.
 
@@ -278,7 +278,7 @@ fn main() {
 Run it using Cargo:
 
 ```bash
-$ cargo run --example example -p texttoken
+$ cargo run --example texttoken-example -p texttoken
 === Basic tokenization ===
 Input:  "The cat sat on the mat. It was a sunny day!"
 Tokens: ["The", "cat", "sat", "on", "the", "mat", "It", "was", "a", "sunny", "day"]
@@ -313,6 +313,6 @@ Notice that `|` appears as a token in the custom builder example because it is i
 
 Tokenization sits at the entrance of every NLP pipeline ever built, from the oldest Unix `wc` command to the transformer models powering today's AI assistants. What makes this chapter's implementation more than a toy is its configurability: the same builder infrastructure handles prose, URLs, pipe-delimited data, and whatever custom format your next project requires.
 
-The Rust patterns here — builder method chaining with `&mut Self`, the `chars()` iterator for safe Unicode traversal, functional filter-collect pipelines — will reappear throughout the book in more sophisticated forms. You now have a tokenizer that is correct for all Unicode input, requires zero external dependencies, and has a clear extension point for new delimiter schemes.
+The Rust patterns here — builder method chaining with `&mut Self`, the `chars()` iterator for UTF-8-safe traversal, and explicit configuration slices — will reappear throughout the book in more sophisticated forms. You now have a tokenizer that is UTF-8-safe for all input and handles the punctuation configured in its delimiter sets, requires zero external dependencies, and has a clear extension point for new delimiter schemes.
 
 In the next chapter we will hand the output of this tokenizer to a part-of-speech tagger. Each word will gain a grammatical tag — noun, verb, adjective — and those tags will unlock a deeper layer of linguistic analysis: we will know not just *what words* are in a document, but *what role each word plays*.

@@ -44,9 +44,11 @@ Three modules cover complementary approaches to statistical reasoning.
 |----------|-------------|
 | `phi_approx(z)` | Standard normal CDF Φ(z) |
 | `chi_squared_cdf(x, df)` | Chi-squared CDF |
+| `chi_squared_sf(x, df)` | Upper chi-squared tail probability used for p-values |
 | `z_score(observed, expected, std_dev)` | Standard z-score |
 | `z_test_proportion(successes, n, p0)` | One-sample z-test |
-| `chi_squared_test(observed, expected)` | Pearson's chi-squared test |
+| `chi_squared_test(observed, expected)` | Pearson's chi-squared goodness-of-fit test |
+| `chi_squared_independence_test(table)` | Pearson's chi-squared test of independence for a contingency table |
 | `confidence_interval_proportion(k, n, conf)` | Wilson score CI |
 
 ## Build & Test

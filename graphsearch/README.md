@@ -24,12 +24,12 @@ Graph search library: breadth-first, depth-first, and A* search over a generic w
 ### Depth-First Search (`dfs`)
 - Recursive backtracking
 - Finds a path (not necessarily shortest)
-- Memory-efficient for deep graphs
+- Keeps a visited map and uses recursion, so very deep graphs can overflow the stack
 
 ### A* Search (`a_star`)
 - Uses a `BinaryHeap` min-priority-queue with `f(n) = g(n) + h(n)`
-- Finds lowest-cost path given an admissible heuristic
-- Skips re-expansion when a better cost is already known
+- Finds the lowest-cost path given finite, nonnegative edge costs and an admissible heuristic
+- Discards stale queued entries that a cheaper cost has superseded
 
 ## API
 
@@ -37,8 +37,8 @@ Graph search library: breadth-first, depth-first, and A* search over a generic w
 |------|-------------|
 | `Edge::new(from, to, cost)` | Create a weighted directed edge |
 | `Graph::new()` | Create an empty graph |
-| `Graph::add_edge(from, to, cost)` | Add a directed edge |
-| `Graph::add_edge_undirected(a, b, cost)` | Add edges in both directions |
+| `Graph::add_edge(from, to, cost)` | Add a directed edge; panics if the cost is not finite and nonnegative |
+| `Graph::add_edge_undirected(a, b, cost)` | Add edges in both directions; same cost validation |
 | `Graph::neighbors(&node)` | Outgoing `(neighbor, cost)` pairs |
 | `Graph::nodes()` | All distinct nodes |
 | `bfs(graph, start, goal)` | BFS → `SearchResult<T>` |

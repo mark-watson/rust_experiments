@@ -6,3 +6,7 @@ description = "Dictionary-based named entity recognition (NER)"
 license = "Apache-2.0"
 
 [dependencies]
+
+[[example]]
+name = "entities-example"
+path = "examples/example.rs"

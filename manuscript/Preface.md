@@ -1,18 +1,18 @@
 # Cover Material, Copyright, and License
 
-Copyright 2026 Mark Watson. All rights reserved. This book may be shared using the Creative Commons "share and share alike, no modifications, no commercial reuse" license.
+Copyright 2026 Mark Watson. The book text is licensed under the [Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International license](https://creativecommons.org/licenses/by-nc-nd/4.0/). The example code is licensed under Apache 2.0; see the repository's `LICENSE` file.
 
-This eBook will be updated occasionally so please periodically check the [leanpub.com web page for this book](https://leanpub.com/rustai) for updates.
+This eBook will be updated occasionally, so check my [Leanpub author page](https://leanpub.com/u/markwatson) for updates.
 
 Please visit [my website](http://markwatson.com) and follow me on social media.
 
 # Preface
 
-This book is intended, dear reader, to show you a variety of practical AI techniques implemented in Rust. Every example here is a working crate inside a Cargo workspace — you can build, test, and modify them as you read. The projects are ported from my earlier Common Lisp and Java AI codebases, so if you have read my other books you will recognize the algorithms. What is new here is the Rust implementation: ownership, borrowing, traits, and the rich type system that make Rust programs both fast and safe.
+This book is intended, dear reader, to show you a variety of practical AI techniques implemented in Rust. I have tried to learn Rust a few times, and this book is my most recent attempt by implementing a selection of problems. Every example here is a working crate inside a Cargo workspace — you can build, test, and modify them as you read. The projects are ported from my earlier Common Lisp and Java AI codebases, so if you have read my other books you will recognize the algorithms. What is new here is the Rust implementation: ownership, borrowing, traits, and the rich type system that make Rust programs both fast and safe.
 
 This is a short book. I expect most readers to work through it in three to four hours, experimenting with the examples as they go. If you already have experience with Rust and with the AI techniques covered, you can enjoy this book in about two hours by focusing on the parts that interest you.
 
-Each chapter is largely self-contained. You do not need to read them in order, although the NLP pipeline chapters (stringutils → texttoken → fasttag → entities → categorize) do build on one another incrementally.
+Each chapter is largely self-contained. You do not need to read them in order. The NLP chapters (stringutils → texttoken → fasttag → entities → categorize) follow the stages of a classic pipeline and reuse the same ideas, although each crate implements its own tokenization and normalization.
 
 {class: tip}
 I try to update my books a few times a year so when purchasing on Leanpub please indicate that you want to be notified when new editions are available. Updates to new editions are free for my Leanpub books. All of my Leanpub books are free to read online.
@@ -28,8 +28,7 @@ This book covers a wide range of AI topics, each implemented as a standalone Rus
 - **Text processing and NLP**: Tokenization, part-of-speech tagging, named entity recognition, text categorization and extractive summarization
 - **Classic AI algorithms**: Graph search (BFS and DFS), genetic algorithms, backpropagation neural networks
 - **LLM integration**: Calling local Ollama models from Rust, querying SPARQL endpoints for knowledge graphs, building an AI-powered knowledge base navigator with the Gemini API
-- **Deep learning**: A from-scratch MicroGPT implementation with scalar autograd, inspired by Andrej Karpathy's micrograd
-- **Additional topics**: Probability and Bayesian inference, symbolic mathematics, web scraping
+- **Additional topics**: Probability and Bayesian inference, symbolic mathematics, native macOS desktop interfaces
 
 ## About the Author
 
@@ -41,7 +40,7 @@ If you would like to support my work please consider purchasing my books on [Lea
 
 The example code that I have written for this book is Apache 2 licensed so feel free to reuse it. I also use several existing open source crates that use liberal-use licenses (check the Cargo.toml files for applicability in your projects).
 
-The examples for this book (and the entire book manuscript!) are in the GitHub repository [https://github.com/mark-watson/rust_experiments](https://github.com/mark-watson/rust_experiments). The projects are organized as a Cargo workspace so you can build and test everything from the repository root:
+The examples for this book (and the entire book manuscript) live together in the `rust_experiments` repository. If you received only the manuscript files, ask the author for the test-reader archive. The projects are organized as a Cargo workspace so you can build and test everything from the repository root:
 
 ```bash
 # Build all crates
@@ -60,7 +59,7 @@ cargo test -- --ignored
 cargo doc --open
 ```
 
-A few of the examples use external services. The **ollamaclient** crate requires a running [Ollama](https://ollama.com) server. The **sparqlclient** crate queries the public DBpedia and Wikidata SPARQL endpoints. The **knowledge-base-navigator** requires a Google API key for the Gemini API. If you don't want to set up these services I still hope that you enjoy reading the sample code and example output.
+A few of the examples use external services. The **ollamaclient** crate requires a running [Ollama](https://ollama.com) server. The **sparqlclient** crate queries the public DBpedia and Wikidata SPARQL endpoints. The **knowledge-base-navigator** requires a Google API key for the Gemini API. The workspace also contains two service-dependent crates that are not covered by chapters: **openaiclient** requires an `OPENAI_API_KEY`, and **lightpanda** requires the Lightpanda executable. If you don't want to set up these services, I still hope that you enjoy reading the sample code and example output.
 
 ## Acknowledgements
 
@@ -69,5 +68,4 @@ I would like to thank my wife Carol Watson who edits all of my books.
 This picture shows me and my wife Carol who helps me with book production.
 
 {width: "50%"}
-![Mark and Carol Watson](MarkandCarol.jpeg)
-
+![Mark and Carol Watson](resources/MarkandCarol.jpeg)

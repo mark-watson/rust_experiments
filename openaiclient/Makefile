@@ -6,7 +6,7 @@ check:
 	cargo fmt -p openaiclient -- --check
 
 run:
-	cargo run -p openaiclient --example example
+	cargo run -p openaiclient --example openaiclient-example
 
 test:
 	cargo test -p openaiclient

@@ -16,7 +16,7 @@ Dictionary-based named entity recognition (NER), ported from Common Lisp `entiti
 ## Algorithm
 
 1. Load entity name lists (cities, companies, countries, people, products, universities)
-2. Scan input text using sliding windows of 1, 2, and 3 words
+2. Scan input text using sliding windows up to the longest dictionary entry (currently 8 words)
 3. Check each phrase against the dictionary
 4. Return an `Entities` struct with categorized matches
 
@@ -50,7 +50,7 @@ for country in &result.countries {
 Run the full example:
 
 ```bash
-cargo run --example example
+cargo run --example entities-example
 ```
 
 ## Source
