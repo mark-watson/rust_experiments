@@ -21,7 +21,7 @@ A Rust CLI application that runs **5 independent AI agents** powered by Firework
 
 ## Prerequisites
 
-- Rust 1.85+ (`rustc` / `cargo`; the crate uses the 2024 edition, see `Cargo.toml`)
+- A current stable Rust toolchain (`rustc` / `cargo`; the 2024 edition needs Rust 1.85+, and the tested dependency versions need Rust 1.88+)
 - A Fireworks AI API key exported in your environment:
 
 ```bash
@@ -60,15 +60,17 @@ The make targets pass `--model "$MODEL"`. `MODEL` defaults to `$FIREWORKS_MODEL`
 
 ### Using `cargo` directly
 
+Run these commands from the `5-AI-friends` directory. It is its own Cargo workspace, so the repository-root `cargo test --workspace` does not build it.
+
 ```bash
 # Interactive mode
 cargo run
 
 # Start with a topic and 2 initial rounds, then enter interactive mode
-cargo run -- --topic "Let us plan a 3-day weekend trip together on a $500 budget." --rounds 2
+cargo run -- --topic 'Let us plan a 3-day weekend trip together on a $500 budget.' --rounds 2
 
 # Single-run non-interactive mode (prints banner, friends and conversation tables and concise logs, then exits)
-cargo run -- --topic "Let us plan a 3-day weekend trip together on a $500 budget." --rounds 2 --no-interactive
+cargo run -- --topic 'Let us plan a 3-day weekend trip together on a $500 budget.' --rounds 2 --no-interactive
 
 # Override the Fireworks model or log size
 cargo run -- --model accounts/fireworks/models/deepseek-v4p1-flash-1214 --max-log-entries 16

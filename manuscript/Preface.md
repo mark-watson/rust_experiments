@@ -17,7 +17,7 @@ Each chapter is largely self-contained. You do not need to read them in order. T
 {class: tip}
 I try to update my books a few times a year so when purchasing on Leanpub please indicate that you want to be notified when new editions are available. Updates to new editions are free for my Leanpub books. All of my Leanpub books are free to read online.
 
-My career developing AI applications and tools began in 1982. Until the advent of breakthroughs in deep learning around 2010 most of my development work was in Common Lisp, Java, and C++. I now work in a variety of languages including Python, TypeScript, Swift, Haskell, Rust, and Common Lisp. Rust is an excellent choice for AI development: it brings zero-cost abstractions, memory safety without a garbage collector, fearless concurrency, and a modern package ecosystem via Cargo and crates.io. Almost all examples in this book are command-line programs with no GUI or web framework required; the exception is the final chapter, which builds native macOS desktop apps with WebKit.
+My career developing AI applications and tools began in 1982. Until the advent of breakthroughs in deep learning around 2010 most of my development work was in Common Lisp, Java, and C++. I now work in a variety of languages including Python, TypeScript, Swift, Haskell, Rust, and Common Lisp. Rust is an excellent choice for AI development: it brings zero-cost abstractions, memory safety without a garbage collector, fearless concurrency, and a modern package ecosystem via Cargo and crates.io. Almost all examples in this book are command-line programs with no GUI or web framework required; one chapter builds native macOS desktop apps with WebKit, and another calls Rust from Python.
 
 Why Rust? Rust's ownership model and borrow checker eliminate entire classes of bugs at compile time — no null pointer dereferences, no data races, no use-after-free. The `Result<T, E>` type forces you to handle errors explicitly, which makes AI code that calls external APIs or parses untrusted data much more reliable. The Cargo build system and crates.io ecosystem give you access to high-quality libraries like `reqwest` for HTTP, `serde` for serialization, and `rand` for random number generation. Rust compiles to native code and runs as fast as C or C++, which matters for compute-intensive AI algorithms.
 
@@ -28,7 +28,8 @@ This book covers a wide range of AI topics, each implemented as a standalone Rus
 - **Text processing and NLP**: Tokenization, part-of-speech tagging, named entity recognition, text categorization and extractive summarization
 - **Classic AI algorithms**: Graph search (BFS and DFS), genetic algorithms, backpropagation neural networks
 - **LLM integration**: Calling local Ollama models from Rust, querying SPARQL endpoints for knowledge graphs, building an AI-powered knowledge base navigator with the Gemini API
-- **Additional topics**: Probability and Bayesian inference, symbolic mathematics, native macOS desktop interfaces
+- **Agent coordination**: Five role-specific LLM agents with private mailboxes, broadcast and direct messages, and bounded personal memory
+- **Additional topics**: Probability and Bayesian inference, symbolic mathematics, calling Rust from Python, native macOS desktop interfaces
 
 ## About the Author
 
@@ -40,13 +41,13 @@ If you would like to support my work please consider purchasing my books on [Lea
 
 The example code that I have written for this book is Apache 2 licensed so feel free to reuse it. I also use several existing open source crates that use liberal-use licenses (check the Cargo.toml files for applicability in your projects).
 
-The examples for this book (and the entire book manuscript) live together in the `rust_experiments` repository. If you received only the manuscript files, ask the author for the test-reader archive. The projects are organized as a Cargo workspace so you can build and test everything from the repository root:
+The examples for this book (and the entire book manuscript) live together in the `rust_experiments` repository. If you received only the manuscript files, ask the author for the test-reader archive. Most projects are members of the Cargo workspace at the repository root. The **five-ai-friends** example is a standalone workspace, so build and test it from its directory as described in its chapter. From the repository root you can build and test the main workspace:
 
 ```bash
-# Build all crates
+# Build the main workspace
 cargo build
 
-# Run all tests
+# Run its tests
 cargo test
 
 # Run tests for a single crate
@@ -59,7 +60,7 @@ cargo test -- --ignored
 cargo doc --open
 ```
 
-A few of the examples use external services. The **ollamaclient** crate requires a running [Ollama](https://ollama.com) server. The **sparqlclient** crate queries the public DBpedia and Wikidata SPARQL endpoints. The **knowledge-base-navigator** requires a Google API key for the Gemini API. The workspace also contains two service-dependent crates that are not covered by chapters: **openaiclient** requires an `OPENAI_API_KEY`, and **lightpanda** requires the Lightpanda executable. If you don't want to set up these services, I still hope that you enjoy reading the sample code and example output.
+A few of the examples use external services. The **ollamaclient** crate requires a running [Ollama](https://ollama.com) server. The **sparqlclient** crate queries the public DBpedia and Wikidata SPARQL endpoints. The **knowledge-base-navigator** requires a Google API key for the Gemini API. The **five-ai-friends** crate requires a Fireworks API key. The workspace also contains two service-dependent crates that are not covered by chapters: **openaiclient** requires an `OPENAI_API_KEY`, and **lightpanda** requires the Lightpanda executable. If you don't want to set up these services, I still hope that you enjoy reading the sample code and example output.
 
 ## Acknowledgements
 

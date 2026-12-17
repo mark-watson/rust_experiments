@@ -4,7 +4,7 @@ We have covered a lot of ground — from stripping punctuation off raw strings t
 
 ## What We Built
 
-The packages covered in this book are listed below. The 14 library crates can be imported into your own projects today; **knowledge-base-navigator** is a standalone binary.
+The packages covered in this book are listed below. The 15 library crates can be imported into your own projects today; **knowledge-base-navigator** and **five-ai-friends** are standalone binaries.
 
 | Crate | What It Does |
 |-------|-------------|
@@ -23,6 +23,8 @@ The packages covered in this book are listed below. The 14 library crates can be
 | **ollamaclient** | Ollama LLM client with `reqwest`, custom error types, and environment variable configuration |
 | **knowledge-base-navigator** | Two-stage Gemini API pipeline for entity extraction and encyclopedic retrieval |
 | **webkit-rust** | Native macOS desktop app framework using WebKit, Cocoa FFI, and a JSON bridge |
+| **python_rust_interop** | Calling Rust from Python through the C ABI and `ctypes`, with three estimators for pi |
+| **five-ai-friends** | Five asynchronous LLM agents with role prompts, private inboxes, broadcast and direct-message routing, and concise logs |
 
 These crates form a reusable toolkit whose real power emerges when you combine them. The workspace also contains three additional crates not covered in this edition: `openaiclient`, `lightpanda`, and `microgpt`. Here are three ideas for what you could build this afternoon:
 
@@ -46,6 +48,8 @@ Across these projects we practiced the full range of idiomatic Rust:
 - **Collections** — `HashMap` with the Entry API, `VecDeque` for BFS, `BinaryHeap` for A\*
 - **`serde`** — derive macros for JSON, `#[serde(skip)]` for transient fields
 - **`reqwest`** — blocking HTTP client, JSON request/response bodies, custom User-Agent
+- **Async tasks and channels** — `tokio::spawn`, `mpsc`, `oneshot`, and `async`/`await` for actor-style agents
+- **C ABI and Python interop** — `cdylib`, `extern "C"`, `#[no_mangle]`, and `ctypes`
 - **`include_str!`** — compile-time asset embedding for self-contained binaries
 - **`OnceLock`** — thread-safe lazy initialization of shared global data
 - **Unsafe FFI** — `extern "C"` declarations, raw pointer manipulation, `catch_unwind`
